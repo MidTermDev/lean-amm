@@ -12,8 +12,10 @@ const $ = (id) => document.getElementById(id);
 
 // ------------------------------------------------------------------ settings
 
+// the default is this site's own relay (/api/rpc): mainnet's public RPC refuses browsers
+const absolute = (u) => (u.startsWith("/") ? location.origin + u : u);
 const settings = {
-  rpc: localStorage.getItem("amm.rpc") || cfg.rpc || "https://api.mainnet-beta.solana.com",
+  rpc: localStorage.getItem("amm.rpc") || absolute(cfg.rpc || "/api/rpc"),
   slip: Number(localStorage.getItem("amm.slip") || 50), // hundredths of a percent
   prio: Number(localStorage.getItem("amm.prio") || 20000),
 };
@@ -157,8 +159,11 @@ async function loadPools() {
       .sort((x, y) => Number(deep(y)) - Number(deep(x)) || (y.shares > x.shares ? 1 : y.shares < x.shares ? -1 : 0));
     await learnSymbols(mints).catch(() => {});
     $("poolsSub").textContent = `${pools.length} pool${pools.length === 1 ? "" : "s"} of the program, read from the chain.`;
+    $("h-pools").textContent = pools.length.toLocaleString("en-US");
+    status("live", "live");
   } catch (e) {
     $("poolsSub").textContent = `Could not read the pools from ${settings.rpc}: ${e.message || e}. Try another RPC in Settings.`;
+    status("down", "unreachable");
   }
   await refreshBalances();
   render();
@@ -457,9 +462,29 @@ $("setSave").onclick = () => {
 
 // ------------------------------------------------------------------ start
 
-$("source").href = cfg.source || "#";
-if (!program) $("notice").textContent = "The program has not been deployed yet: this page will trade once its address is set in config.js.";
-else $("programLine").innerHTML = `Program <a href="${explorer("account", program.toBase58())}" target="_blank" rel="noopener" class="mono">${short(program)}</a>`;
+function status(kind, text) {
+  $("state").className = `state tag ${kind}`;
+  $("state-text").textContent = text;
+}
+for (const id of ["source", "sourceBtn", "footSource"]) $(id).href = cfg.source || "#";
+if (!program) {
+  $("notice").textContent = "The program has not been deployed yet: this page will trade once its address is set in config.js.";
+  status("down", "not deployed");
+} else {
+  const link = explorer("account", program.toBase58());
+  $("h-program").innerHTML = `<a href="${link}" target="_blank" rel="noopener">${short(program)}</a>`;
+  $("footProgram").href = link;
+}
+// blue and night, as on leanclient.app
+const root = document.documentElement;
+const showTheme = () => { $("theme-name").textContent = root.dataset.theme === "night" ? "Blue" : "Night"; };
+$("theme").onclick = () => {
+  root.dataset.theme = root.dataset.theme === "night" ? "blue" : "night";
+  try { localStorage.setItem("theme", root.dataset.theme); } catch {}
+  showTheme();
+};
+showTheme();
+addEventListener("scroll", () => $("nav").classList.toggle("scrolled", scrollY > 8), { passive: true });
 render();
 loadPools();
 setInterval(() => { if (document.visibilityState === "visible") loadPools(); }, 20000);

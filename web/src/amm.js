@@ -230,9 +230,14 @@ export async function send(connection, payer, built, sign) {
   built.tx.recentBlockhash = blockhash;
   if (built.signers.length) built.tx.partialSign(...built.signers);
   const signature = await sign(built.tx);
-  const r = await connection.confirmTransaction({ signature, blockhash, lastValidBlockHeight }, "confirmed");
-  if (r.value.err) throw new Error(`the transaction failed: ${JSON.stringify(r.value.err)}`);
-  return signature;
+  // followed by asking, not by a websocket: the page may reach the chain through a relay that has none
+  for (;;) {
+    const s = (await connection.getSignatureStatuses([signature])).value[0];
+    if (s?.err) throw new Error(`the transaction failed: ${JSON.stringify(s.err)}`);
+    if (s && (s.confirmationStatus === "confirmed" || s.confirmationStatus === "finalized")) return signature;
+    if ((await connection.getBlockHeight("confirmed")) > lastValidBlockHeight) throw new Error("the transaction expired before it landed: try again");
+    await new Promise((r) => setTimeout(r, 1000));
+  }
 }
 
 /** Why the program refused, in words, from its error. */

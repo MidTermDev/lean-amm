@@ -107,8 +107,10 @@ user's wallet (any Wallet Standard wallet: Phantom, Solflare, Backpack, ...). Sw
 liquidity, open a pool. SOL is wrapped and unwrapped for you. Names from token metadata, which anyone can
 set, are shown with the first characters of their mint. Settings: RPC endpoint, slippage, priority fee.
 
-`web/config.js` holds the program's address. `cd web && npm ci && npm run build` rebuilds `app.js` from
-`src/`. Any static host serves it; on Vercel, set the project's Root Directory to `web`.
+`web/config.js` holds the program's address and the RPC the page reads from. Mainnet's public RPC refuses
+browsers, so by default the page goes through [`web/api/rpc.js`](web/api/rpc.js), a serverless function
+that passes on only what the page needs to the RPC node in `HELIUS_RPC_URL` (kept on the server). `cd web
+&& npm ci && npm run build` rebuilds `app.js` from `src/`. On Vercel, set the project's Root Directory to `web`.
 
 ## Credits
 

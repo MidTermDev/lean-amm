@@ -4,234 +4,431 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Lean AMM · a market written in Lean, 0% platform fee</title>
-<meta name="description" content="Swap and provide liquidity on a constant-product market written in Lean 4, with kernel-checked proofs, no admin keys and no platform fee.">
+<meta name="description" content="Swap and provide liquidity on a constant-product market written in Lean 4: kernel-checked proofs, no admin keys, no platform fee.">
+<meta name="theme-color" content="#0002fd">
 <link rel="icon" href="logo.svg">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500..700&family=Instrument+Sans:wght@400..600&family=Silkscreen&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<script>try { const t = localStorage.getItem('theme'); if (t) document.documentElement.dataset.theme = t; } catch (e) {}</script>
 <style>
+  /* The logo is the brief: white pixels on #0002fd. The page is that blue; white paper sits on it the way
+     the LC does; the LC's stepped edges become dividers, corners and shadows. "Night" swaps the blue
+     field for deep navy and keeps the electric blue for what should catch the eye. */
   :root {
-    --brand: #0002fd; --page: #0002fd; --on: #fff; --on-2: rgba(255,255,255,.82); --on-3: rgba(255,255,255,.62); --on-line: rgba(255,255,255,.28);
-    --paper: #fff; --paper-2: #f0f1ff; --paper-3: #e1e2ff; --ink: #07093f; --ink-2: #3f4386; --ink-3: #7477b2;
-    --accent: #0002fd; --deep: #00016e; --ok: #00a86b; --bad: #e5484d; --warn: #b96a00; --step: 4px;
+    --brand: #0002fd;
+    --page: #0002fd;
+    --on: #ffffff;
+    --on-2: rgba(255, 255, 255, 0.82);
+    --on-3: rgba(255, 255, 255, 0.66);
+    --on-line: rgba(255, 255, 255, 0.28);
+    --paper: #ffffff;
+    --paper-2: #f0f1ff;
+    --paper-3: #e1e2ff;
+    --ink: #07093f;
+    --ink-2: #3f4386;
+    --ink-3: #7477b2;
+    --accent: #0002fd;
+    --deep: #00016e;
+    --ok: #00a86b;
+    --bad: #e5484d;
+    --step: 4px;
+    --gutter: 24px;
     --display: "Bricolage Grotesque", "Instrument Sans", system-ui, sans-serif;
     --sans: "Instrument Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
-    --pixel: "Silkscreen", "Geist Mono", monospace; --mono: "Geist Mono", ui-monospace, Menlo, monospace;
+    --pixel: "Silkscreen", "Geist Mono", monospace;
+    --mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace;
+    color-scheme: light;
   }
+  :root[data-theme="night"] {
+    --page: #03042a;
+    --on-line: rgba(255, 255, 255, 0.16);
+    --paper: #0a0c45;
+    --paper-2: #10135a;
+    --paper-3: #1b1f76;
+    --ink: #eef0ff;
+    --ink-2: #b2b5ec;
+    --ink-3: #8084c8;
+    --accent: #7075ff;
+    --deep: #000000;
+    --ok: #3fe0a0;
+    --bad: #ff7b7f;
+    color-scheme: dark;
+  }
+
   * { box-sizing: border-box; }
-  html, body { background: var(--page); }
-  body { margin: 0; color: var(--on); font: 16px/1.55 var(--sans); -webkit-font-smoothing: antialiased; }
-  a { color: inherit; text-underline-offset: 3px; }
-  button, input, select { font: inherit; }
+  html { scroll-behavior: smooth; scroll-padding-top: 80px; background: var(--page); }
+  body { margin: 0; background: var(--page); color: var(--on); font-family: var(--sans); font-size: 17px; line-height: 1.6;
+    -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; overflow-x: clip; }
+  a { color: inherit; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+  a:hover { text-decoration-thickness: 2px; }
+  ::selection { background: #fff; color: var(--brand); }
   :focus-visible { outline: 2px dashed currentColor; outline-offset: 3px; }
-  .wrap { max-width: 1180px; margin: 0 auto; padding: 0 28px; }
-  .px { clip-path: polygon(0 8px,4px 8px,4px 4px,8px 4px,8px 0,calc(100% - 8px) 0,calc(100% - 8px) 4px,calc(100% - 4px) 4px,calc(100% - 4px) 8px,100% 8px,100% calc(100% - 8px),calc(100% - 4px) calc(100% - 8px),calc(100% - 4px) calc(100% - 4px),calc(100% - 8px) calc(100% - 4px),calc(100% - 8px) 100%,8px 100%,8px calc(100% - 4px),4px calc(100% - 4px),4px calc(100% - 8px),0 calc(100% - 8px)); }
-  .tag { font-family: var(--pixel); font-size: 14px; letter-spacing: .02em; text-transform: uppercase; line-height: 1; }
-  .mono { font-family: var(--mono); }
+  code, pre { font-family: var(--mono); }
+  .wrap { max-width: 1200px; margin: 0 auto; padding: 0 32px; }
 
-  /* navigation */
-  .nav { position: sticky; top: 0; z-index: 20; background: var(--page); box-shadow: 0 1px 0 var(--on-line); }
-  .nav .wrap { display: flex; align-items: center; gap: 6px; height: 66px; }
-  .brand { display: inline-flex; align-items: center; gap: 11px; font: 700 20px var(--display); letter-spacing: -.02em; text-decoration: none; margin-right: auto; }
-  .brand svg { width: 28px; height: auto; }
-  .brand small { font: 400 12px var(--pixel); color: var(--on-3); text-transform: uppercase; margin-left: 2px; }
-  .nav a.link { text-decoration: none; color: var(--on-2); padding: 8px 11px; font-size: 15px; }
+  /* the LC's stepped corners, for anything solid */
+  .px { clip-path: polygon(0 calc(var(--step) * 2), var(--step) calc(var(--step) * 2), var(--step) var(--step), calc(var(--step) * 2) var(--step),
+    calc(var(--step) * 2) 0, calc(100% - var(--step) * 2) 0, calc(100% - var(--step) * 2) var(--step), calc(100% - var(--step)) var(--step),
+    calc(100% - var(--step)) calc(var(--step) * 2), 100% calc(var(--step) * 2), 100% calc(100% - var(--step) * 2), calc(100% - var(--step)) calc(100% - var(--step) * 2),
+    calc(100% - var(--step)) calc(100% - var(--step)), calc(100% - var(--step) * 2) calc(100% - var(--step)), calc(100% - var(--step) * 2) 100%,
+    calc(var(--step) * 2) 100%, calc(var(--step) * 2) calc(100% - var(--step)), var(--step) calc(100% - var(--step)), var(--step) calc(100% - var(--step) * 2),
+    0 calc(100% - var(--step) * 2)); }
+  .tag { font-family: var(--pixel); font-size: 16px; letter-spacing: 0.02em; text-transform: uppercase; line-height: 1; font-weight: 400; }
+
+  /* ---------------------------------------------------------------- navigation */
+  .nav { position: sticky; top: 0; z-index: 30; background: var(--page); transition: box-shadow .2s; }
+  .nav.scrolled { box-shadow: 0 1px 0 var(--on-line); }
+  .nav .wrap { display: flex; align-items: center; height: 68px; gap: 8px; }
+  .brand { display: inline-flex; align-items: center; gap: 12px; color: var(--on); text-decoration: none; font-family: var(--display);
+    font-weight: 700; font-size: 20px; letter-spacing: -0.02em; margin-right: auto; }
+  .brand:hover { text-decoration: none; }
+  .brand svg { width: 30px; height: auto; display: block; }
+  .nav a.link { color: var(--on-2); text-decoration: none; font-size: 15px; padding: 8px 12px; position: relative; }
   .nav a.link:hover { color: var(--on); }
-  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 44px; padding: 0 18px; border: 0; cursor: pointer;
-    font-weight: 600; text-decoration: none; transition: transform .08s, box-shadow .08s; }
-  .btn.solid { background: var(--paper); color: var(--accent); box-shadow: 4px 4px 0 var(--deep); }
-  .btn.solid:hover { transform: translate(-1px,-1px); box-shadow: 5px 5px 0 var(--deep); }
-  .btn.solid:active { transform: translate(3px,3px); box-shadow: 1px 1px 0 var(--deep); }
-  .btn.blue { background: var(--accent); color: #fff; box-shadow: 4px 4px 0 var(--deep); width: 100%; height: 52px; font-size: 17px; }
-  .btn.blue:hover { transform: translate(-1px,-1px); box-shadow: 5px 5px 0 var(--deep); }
-  .btn.blue:active { transform: translate(3px,3px); box-shadow: 1px 1px 0 var(--deep); }
-  .btn[disabled] { opacity: .45; cursor: not-allowed; transform: none !important; }
-  .btn.ghost { background: transparent; color: var(--on); box-shadow: inset 0 0 0 1.5px var(--on-line); height: 38px; padding: 0 12px; font-weight: 500; font-size: 14px; }
-  .btn.ghost:hover { box-shadow: inset 0 0 0 1.5px var(--on); }
+  .nav a.link::after { content: ""; position: absolute; left: 12px; right: 12px; bottom: 4px; height: 2px; background: var(--on);
+    transform: scaleX(0); transform-origin: left; transition: transform .2s steps(6); }
+  .nav a.link:hover::after { transform: scaleX(1); }
+  .theme { display: inline-flex; align-items: center; gap: 8px; background: none; border: 1px solid var(--on-line); color: var(--on);
+    height: 36px; padding: 0 12px; cursor: pointer; font: inherit; font-size: 14px; margin-left: 6px; }
+  .theme:hover { border-color: var(--on); }
+  .theme svg { width: 14px; height: 14px; shape-rendering: crispEdges; }
 
-  /* hero */
-  .hero { padding: 46px 0 30px; display: grid; grid-template-columns: minmax(0,1.3fr) minmax(0,.7fr); gap: 40px; align-items: end; }
-  h1 { font: 650 clamp(38px, 5.2vw, 66px)/1 var(--display); letter-spacing: -.03em; margin: 14px 0 18px; }
-  .lede { color: var(--on-2); font-size: 18px; max-width: 640px; margin: 0; }
+  /* buttons: paper with a hard pixel shadow that presses in */
+  .btn { display: inline-flex; align-items: center; gap: 10px; height: 48px; padding: 0 22px; font: 600 16px var(--sans);
+    text-decoration: none; cursor: pointer; border: 0; position: relative; transition: transform .08s, box-shadow .08s; }
+  .btn:hover { text-decoration: none; }
+  .btn.solid { background: var(--paper); color: var(--accent); box-shadow: 5px 5px 0 var(--deep); }
+  .btn.solid:hover { transform: translate(-2px, -2px); box-shadow: 7px 7px 0 var(--deep); }
+  .btn.solid:active { transform: translate(4px, 4px); box-shadow: 1px 1px 0 var(--deep); }
+  .btn.ghost { background: transparent; color: var(--on); box-shadow: inset 0 0 0 2px var(--on); }
+  .btn.ghost:hover { background: var(--on); color: var(--brand); }
+  :root[data-theme="night"] .btn.ghost:hover { color: var(--page); }
+  :root[data-theme="night"] .btn.solid { background: var(--brand); color: #fff; }
+  .btn svg { width: 14px; height: 14px; shape-rendering: crispEdges; }
+  .gh { height: 36px; padding: 0 14px; font-size: 14px; margin-left: 4px; box-shadow: 3px 3px 0 var(--deep) !important; }
+
+  /* ---------------------------------------------------------------- hero */
+  .hero { padding: 64px 0 40px; }
+  .hero-grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr); gap: 48px; align-items: center; }
+  .hello { display: inline-flex; align-items: center; gap: 10px; color: var(--on-2); }
+  .hello i { width: 8px; height: 8px; background: var(--on); display: inline-block; animation: blink 1.2s steps(1) infinite; }
+  @keyframes blink { 50% { opacity: 0; } }
+  h1 { font-family: var(--display); font-weight: 650; font-size: clamp(46px, 6.4vw, 88px); line-height: 0.98; letter-spacing: -0.032em;
+    margin: 24px 0 28px; }
+  .lede { font-size: 19px; line-height: 1.55; color: var(--on-2); max-width: 610px; margin: 0 0 34px; }
   .lede b { color: var(--on); font-weight: 600; }
-  .zero { background: var(--paper); color: var(--ink); padding: 18px 20px; }
-  .zero .big { font: 700 54px/1 var(--display); color: var(--accent); letter-spacing: -.03em; }
-  .zero p { margin: 8px 0 0; color: var(--ink-2); font-size: 14.5px; }
+  .cta { display: flex; gap: 18px; flex-wrap: wrap; align-items: center; }
+  .cta .more { color: var(--on-2); font-size: 15px; margin-left: 4px; }
+  .mark-big { display: grid; place-items: center; position: relative; }
+  .mark-big svg { width: min(100%, 440px); height: auto; overflow: visible; }
+  .mark-big .cell { transform-box: fill-box; transform-origin: center; }
+  .mark-big.assembling .cell { animation: appear .45s steps(3) both; }
+  @keyframes appear { from { opacity: 0; transform: scale(.25); } }
 
-  /* the banner when nothing is deployed, or on the wrong network */
-  .notice { margin: 0 0 22px; padding: 12px 16px; background: #fff4d6; color: #5a3b00; font-size: 14.5px; }
+  /* the live strip */
+  .live { margin-top: 56px; background: var(--paper); color: var(--ink); display: grid; grid-template-columns: 1.25fr repeat(5, minmax(0, 1fr)); }
+  .live > div { padding: 18px 20px; min-width: 0; }
+  .live > div + div { border-left: 1px solid var(--paper-3); }
+  .live .lab { display: block; font-size: 13px; color: var(--ink-3); }
+  .live .val { display: block; margin-top: 4px; font-family: var(--mono); font-size: 19px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .live .val small { display: block; font-size: 11px; color: var(--ink-3); margin-top: 2px; }
+  .live .who { display: grid; align-content: center; justify-items: start; gap: 12px; }
+  .live .who b { font-family: var(--display); font-size: 17px; letter-spacing: -0.01em; }
+  .state { display: inline-flex; align-items: center; gap: 8px; color: var(--ink-3); }
+  .state i { width: 8px; height: 8px; background: var(--ink-3); display: inline-block; }
+  .state.live { color: var(--ok); }
+  .state.live i { background: var(--ok); animation: blink 1.2s steps(1) infinite; }
+  .state.down { color: var(--bad); } .state.down i { background: var(--bad); }
+  .alarm { color: var(--bad) !important; }
+
+
+  /* ---------------------------------------------------------------- sections */
+  section { padding: 96px 0 104px; }
+  /* a white slab on the blue, its corners stepped like the L's arc: 5, 3, 2, 1, 1 blocks */
+  .paper { background: var(--paper); color: var(--ink); margin: 0 var(--gutter); --b: 14px;
+    clip-path: polygon(0 calc(var(--b) * 5), calc(var(--b) * 1) calc(var(--b) * 5), calc(var(--b) * 1) calc(var(--b) * 3), calc(var(--b) * 2) calc(var(--b) * 3), calc(var(--b) * 2) calc(var(--b) * 2), calc(var(--b) * 3) calc(var(--b) * 2), calc(var(--b) * 3) calc(var(--b) * 1), calc(var(--b) * 5) calc(var(--b) * 1), calc(var(--b) * 5) 0, calc(100% - var(--b) * 5) 0, calc(100% - var(--b) * 5) calc(var(--b) * 1), calc(100% - var(--b) * 3) calc(var(--b) * 1), calc(100% - var(--b) * 3) calc(var(--b) * 2), calc(100% - var(--b) * 2) calc(var(--b) * 2), calc(100% - var(--b) * 2) calc(var(--b) * 3), calc(100% - var(--b) * 1) calc(var(--b) * 3), calc(100% - var(--b) * 1) calc(var(--b) * 5), 100% calc(var(--b) * 5), 100% calc(100% - var(--b) * 5), calc(100% - var(--b) * 1) calc(100% - var(--b) * 5), calc(100% - var(--b) * 1) calc(100% - var(--b) * 3), calc(100% - var(--b) * 2) calc(100% - var(--b) * 3), calc(100% - var(--b) * 2) calc(100% - var(--b) * 2), calc(100% - var(--b) * 3) calc(100% - var(--b) * 2), calc(100% - var(--b) * 3) calc(100% - var(--b) * 1), calc(100% - var(--b) * 5) calc(100% - var(--b) * 1), calc(100% - var(--b) * 5) 100%, calc(var(--b) * 5) 100%, calc(var(--b) * 5) calc(100% - var(--b) * 1), calc(var(--b) * 3) calc(100% - var(--b) * 1), calc(var(--b) * 3) calc(100% - var(--b) * 2), calc(var(--b) * 2) calc(100% - var(--b) * 2), calc(var(--b) * 2) calc(100% - var(--b) * 3), calc(var(--b) * 1) calc(100% - var(--b) * 3), calc(var(--b) * 1) calc(100% - var(--b) * 5), 0 calc(100% - var(--b) * 5)); }
+  .slab-gap { height: 28px; }
+  .head { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 56px; align-items: end; margin-bottom: 48px; }
+  .head .tag { color: var(--on-3); display: block; margin-bottom: 18px; }
+  .paper .head .tag { color: var(--accent); }
+  h2 { font-family: var(--display); font-weight: 650; font-size: clamp(36px, 4.4vw, 58px); line-height: 1.02; letter-spacing: -0.03em; margin: 0; }
+  .intro { font-size: 18px; color: var(--on-2); margin: 0; }
+  .paper .intro { color: var(--ink-2); }
+  .paper .intro a { color: var(--accent); }
+  h3 { font-family: var(--display); font-weight: 600; font-size: 21px; letter-spacing: -0.02em; line-height: 1.2; margin: 0 0 10px; }
+  .grid { display: grid; gap: 20px; }
+  .g2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .g3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .card { background: var(--paper); color: var(--ink); padding: 28px; min-width: 0; position: relative; }
+  .paper .card { background: var(--paper-2); }
+  .card p { margin: 0; color: var(--ink-2); font-size: 16px; }
+  .card p + p { margin-top: 10px; }
+  .card .tag { color: var(--accent); display: block; margin-bottom: 18px; }
+  .lift { transition: transform .12s steps(2); }
+  .lift:hover { transform: translate(-3px, -3px); }
+  .glyph { width: 40px; height: 40px; margin-bottom: 20px; color: var(--accent); }
+  .glyph svg { width: 100%; height: 100%; shape-rendering: crispEdges; }
+
+  /* footer */
+  footer { padding: 72px 0 64px; }
+  footer .wrap { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 40px; align-items: end; }
+  footer .lc svg { width: 112px; height: auto; display: block; }
+  footer p { margin: 0; color: var(--on-2); font-size: 15px; max-width: 520px; }
+  footer p b { color: var(--on); font-family: var(--display); font-size: 24px; letter-spacing: -0.02em; display: block; margin-bottom: 6px; }
+  footer nav { display: grid; gap: 6px; text-align: right; font-size: 15px; }
+  footer nav a { color: var(--on-2); text-decoration: none; }
+  footer nav a:hover { color: var(--on); text-decoration: underline; }
+
+  /* ---------------------------------------------------------------- the AMM's own */
+  .brand .amm { font-family: var(--pixel); font-weight: 400; font-size: 22px; letter-spacing: .04em; color: var(--on); line-height: 1; margin-left: 2px; }
+  .nav .conn { height: 40px; padding: 0 16px; font-size: 15px; margin-left: 6px; box-shadow: 4px 4px 0 var(--deep) !important; }
+  .zero { display: grid; justify-items: center; align-content: center; gap: 6px; }
+  .zero .big { font-family: var(--pixel); font-size: clamp(120px, 17vw, 236px); line-height: .9; color: #fff; letter-spacing: -.02em; }
+  .zero .tag { color: var(--on-2); }
+  .notice { margin: 0 0 24px; padding: 14px 18px; background: #fff4d6; color: #5a3b00; font-size: 15px; }
   .notice:empty { display: none; }
-
-  /* cards */
-  .grid { display: grid; grid-template-columns: minmax(0, 440px) minmax(0, 1fr); gap: 26px; align-items: start; }
-  .card { background: var(--paper); color: var(--ink); padding: 22px; box-shadow: 6px 6px 0 var(--deep); }
-  .card h2 { font: 650 24px/1.1 var(--display); letter-spacing: -.02em; margin: 0 0 4px; }
+  .trade { display: grid; grid-template-columns: minmax(0, 440px) minmax(0, 1fr); gap: 20px; align-items: start; }
+  .trade + .trade { margin-top: 20px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .paper .card h3 { margin-bottom: 4px; }
   .card .sub { color: var(--ink-3); font-size: 14px; margin: 0 0 16px; }
-  .field { background: var(--paper-2); padding: 12px 14px; margin-bottom: 8px; }
-  .field .top { display: flex; justify-content: space-between; font-size: 13px; color: var(--ink-3); margin-bottom: 6px; }
-  .field .top button { background: none; border: 0; color: var(--accent); cursor: pointer; padding: 0; font-size: 13px; font-weight: 600; }
+  .field { background: var(--paper); padding: 12px 14px; margin-bottom: 8px; }
+  .field .top { display: flex; justify-content: space-between; font-size: 13px; color: var(--ink-3); margin-bottom: 6px; gap: 10px; }
+  .field .top button { background: none; border: 0; color: var(--accent); cursor: pointer; padding: 0; font: 600 13px var(--sans); }
   .field .row { display: flex; align-items: center; gap: 10px; }
   .field input { flex: 1; min-width: 0; border: 0; background: transparent; font: 600 26px var(--display); color: var(--ink); outline: none; }
   .field input.addr { font: 500 14px var(--mono); }
-  .field .tok { font: 600 15px var(--sans); background: var(--paper); padding: 6px 10px; white-space: nowrap; }
-  select { width: 100%; border: 0; background: var(--paper-2); color: var(--ink); padding: 12px 14px; font-weight: 600; margin-bottom: 8px; appearance: none;
+  .field .tok { font: 600 15px var(--sans); background: var(--paper-2); padding: 6px 10px; white-space: nowrap; }
+  select { width: 100%; border: 0; background-color: var(--paper); color: var(--ink); padding: 12px 34px 12px 14px; font: 600 15px var(--sans); margin-bottom: 8px; appearance: none;
     background-image: linear-gradient(45deg, transparent 50%, var(--ink-2) 50%), linear-gradient(135deg, var(--ink-2) 50%, transparent 50%);
     background-position: calc(100% - 18px) 50%, calc(100% - 13px) 50%; background-size: 5px 5px; background-repeat: no-repeat; }
   .flip { display: flex; justify-content: center; margin: -14px 0 -6px; position: relative; z-index: 1; }
-  .flip button { width: 38px; height: 38px; border: 3px solid var(--paper); background: var(--accent); color: #fff; cursor: pointer; font-size: 18px; line-height: 1; }
-  .facts { font-size: 13.5px; color: var(--ink-2); margin: 12px 0 16px; display: grid; gap: 4px; }
+  .flip button { width: 38px; height: 38px; border: 3px solid var(--paper-2); background: var(--accent); color: #fff; cursor: pointer; font-size: 18px; line-height: 1; }
+  .facts { font-size: 14px; color: var(--ink-2); margin: 12px 0 16px; display: grid; gap: 4px; }
   .facts div { display: flex; justify-content: space-between; gap: 12px; }
-  .facts b { color: var(--ink); font-weight: 600; }
+  .facts b { color: var(--ink); font-weight: 600; text-align: right; }
   .facts .warn b { color: var(--bad); }
-  .tabs { display: flex; gap: 0; margin-bottom: 14px; box-shadow: inset 0 -2px 0 var(--paper-3); }
-  .tabs button { background: none; border: 0; padding: 8px 14px; cursor: pointer; color: var(--ink-3); font-weight: 600; box-shadow: inset 0 -2px 0 transparent; }
+  .go { width: 100%; height: 52px; justify-content: center; font-size: 17px; background: var(--accent); color: #fff; box-shadow: 5px 5px 0 var(--deep); }
+  .go:hover { transform: translate(-2px, -2px); box-shadow: 7px 7px 0 var(--deep); }
+  .go:active { transform: translate(4px, 4px); box-shadow: 1px 1px 0 var(--deep); }
+  .go[disabled] { opacity: .45; cursor: not-allowed; transform: none; box-shadow: 5px 5px 0 var(--deep); }
+  .tabs { display: flex; margin-bottom: 14px; box-shadow: inset 0 -2px 0 var(--paper-3); }
+  .tabs button { background: none; border: 0; padding: 8px 14px; cursor: pointer; color: var(--ink-3); font: 600 15px var(--sans); box-shadow: inset 0 -2px 0 transparent; }
   .tabs button[aria-selected="true"] { color: var(--accent); box-shadow: inset 0 -2px 0 var(--accent); }
   .pcts { display: flex; gap: 6px; margin: 4px 0 10px; }
-  .pcts button { flex: 1; background: var(--paper-2); border: 0; padding: 8px; cursor: pointer; font-weight: 600; color: var(--ink-2); }
+  .pcts button { flex: 1; background: var(--paper); border: 0; padding: 8px; cursor: pointer; font: 600 14px var(--sans); color: var(--ink-2); }
   .pcts button:hover { color: var(--accent); }
-
-  /* pools */
+  .search { width: 100%; border: 0; background: var(--paper); padding: 10px 12px; margin-bottom: 12px; color: var(--ink); font: 15px var(--sans); }
   .pools { width: 100%; border-collapse: collapse; font-size: 14.5px; }
   .pools th { text-align: left; font: 400 12px var(--pixel); text-transform: uppercase; color: var(--ink-3); padding: 0 10px 10px; }
   .pools td { padding: 12px 10px; border-top: 1px solid var(--paper-3); vertical-align: middle; }
-  .pools td.num { font-family: var(--mono); font-size: 13.5px; }
-  .pools tr:hover td { background: var(--paper-2); }
+  .pools td.num { font-family: var(--mono); font-size: 13px; }
+  .pools tr:hover td { background: var(--paper); }
   .pair { font-weight: 600; }
   .pair small { display: block; font: 12px var(--mono); color: var(--ink-3); }
-  .chip { display: inline-block; font: 400 12px var(--pixel); padding: 4px 6px; background: var(--paper-2); color: var(--accent); }
-  .act { background: none; border: 0; color: var(--accent); font-weight: 600; cursor: pointer; padding: 4px 6px; }
+  .chip { display: inline-block; font: 400 12px var(--pixel); padding: 4px 6px; background: var(--paper); color: var(--accent); }
+  .act { background: none; border: 0; color: var(--accent); font: 600 14px var(--sans); cursor: pointer; padding: 4px 6px; }
   .empty { color: var(--ink-3); padding: 30px 10px; text-align: center; }
-  .search { width: 100%; border: 0; background: var(--paper-2); padding: 10px 12px; margin-bottom: 12px; color: var(--ink); }
-
-  .lower { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 26px; margin-top: 26px; }
-  section.why { margin: 54px 0 0; display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 26px; }
-  section.why .card { box-shadow: none; }
-  section.why h3 { font: 650 19px var(--display); margin: 10px 0 6px; }
-  section.why p, section.why li { color: var(--ink-2); font-size: 14.5px; margin: 0; }
-  section.why ul { padding-left: 18px; margin: 0; display: grid; gap: 3px; }
-  footer { margin: 50px 0 0; padding: 26px 0 40px; border-top: 1px solid var(--on-line); color: var(--on-3); font-size: 14px; display: flex; justify-content: space-between; gap: 20px; flex-wrap: wrap; }
-
-  /* the wallet menu and messages */
+  .card ul { margin: 0; padding-left: 18px; color: var(--ink-2); display: grid; gap: 4px; font-size: 15.5px; }
   dialog { border: 0; padding: 0; background: transparent; }
-  dialog::backdrop { background: rgba(0, 1, 60, .55); }
-  .menu { background: var(--paper); color: var(--ink); padding: 20px; width: min(380px, 92vw); }
-  .menu h3 { margin: 0 0 12px; font: 650 20px var(--display); }
-  .menu button.w { display: flex; align-items: center; gap: 12px; width: 100%; padding: 12px; border: 0; background: var(--paper-2); margin-bottom: 8px; cursor: pointer; font-weight: 600; color: var(--ink); }
+  dialog::backdrop { background: rgba(0, 1, 60, .6); }
+  .menu { background: var(--paper); color: var(--ink); padding: 22px; width: min(390px, 92vw); }
+  .menu h3 { margin: 0 0 14px; }
+  .menu button.w { display: flex; align-items: center; gap: 12px; width: 100%; padding: 12px; border: 0; background: var(--paper-2); margin-bottom: 8px; cursor: pointer; font: 600 15px var(--sans); color: var(--ink); }
   .menu button.w img { width: 28px; height: 28px; }
-  .menu label { display: block; font-size: 13px; color: var(--ink-3); margin: 10px 0 4px; }
+  .menu label { display: block; font-size: 13px; color: var(--ink-3); margin: 12px 0 4px; }
   .menu input { width: 100%; border: 0; background: var(--paper-2); padding: 10px; color: var(--ink); font: 13px var(--mono); }
+  .menu .go { margin-top: 18px; height: 46px; }
   #toasts { position: fixed; right: 18px; bottom: 18px; display: grid; gap: 10px; z-index: 50; width: min(380px, 92vw); }
   .toast { background: var(--paper); color: var(--ink); padding: 12px 14px; box-shadow: 4px 4px 0 var(--deep); font-size: 14px; }
   .toast.bad { box-shadow: 4px 4px 0 var(--bad); }
   .toast.ok { box-shadow: 4px 4px 0 var(--ok); }
-  @media (max-width: 900px) { .hero, .grid, .lower, section.why { grid-template-columns: 1fr; } .nav a.link { display: none; } }
+  .toast a { color: var(--accent); }
+  @media (max-width: 1060px) {
+    .nav a.opt { display: none; }
+    .trade, .trade + .trade, .g3 { grid-template-columns: 1fr; }
+    .live { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .live > div:nth-child(n + 4) { border-top: 1px solid var(--paper-3); }
+    footer .wrap { grid-template-columns: auto minmax(0, 1fr); }
+    footer nav { grid-column: 1 / -1; text-align: left; grid-auto-flow: column; justify-content: start; gap: 22px; }
+  }
+  @media (max-width: 660px) {
+    :root { --gutter: 10px; }
+    .paper { --b: 9px; }
+    .wrap { padding: 0 18px; }
+    .hero-grid { grid-template-columns: 1fr; }
+    .zero { display: none; }
+    .head { grid-template-columns: 1fr; gap: 18px; }
+    .live { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .live > div { border-left: 0 !important; border-top: 1px solid var(--paper-3); }
+    .live > div:first-child { grid-column: 1 / -1; border-top: 0; }
+    .theme span, .nav .gh { display: none; }
+    section { padding: 72px 0 80px; }
+    .card { padding: 20px; }
+    .pools th:nth-child(4), .pools td:nth-child(4) { display: none; }
+    footer .wrap { grid-template-columns: 1fr; gap: 24px; }
+    footer nav { grid-auto-flow: row; }
+  }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 </style>
 </head>
 <body>
-<svg width="0" height="0" style="position:absolute"><symbol id="lc" viewBox="0 0 643 602"><path fill="currentColor" shape-rendering="crispEdges" d="M172 0h109v34h-109zM108 34h173v33h-173zM74 67h172v33h-172zM37 100h176v30h-176zM37 130h135v36h-135zM342 130h232v36h-232zM0 166h140v31h-140zM315 166h293v31h-293zM0 197h140v34h-140zM281 197h362v34h-362zM0 231h140v29h-140zM246 231h163v29h-163zM539 231h104v29h-104zM0 260h140v37h-140zM213 260h163v37h-163zM539 260h104v37h-104zM0 297h140v70h-140zM213 297h129v70h-129zM0 367h140v32h-140zM0 399h376v34h-376zM0 433h376v31h-376zM539 433h104v31h-104zM37 464h372v34h-372zM506 464h137v34h-137zM37 498h606v12h-606zM213 510h395v28h-395zM281 538h293v31h-293zM315 569h224v33h-224z"/></symbol></svg>
-<nav class="nav"><div class="wrap">
-  <a class="brand" href="#"><svg viewBox="0 0 643 602" aria-hidden="true"><use href="#lc"/></svg>Lean AMM<small>beta</small></a>
-  <a class="link" href="#swap">Swap</a>
-  <a class="link" href="#pools">Pools</a>
-  <a class="link" href="#provide">Provide</a>
-  <a class="link" href="#open">Open a pool</a>
-  <a class="link" id="source" href="#">Source</a>
-  <button class="btn ghost" id="settings" aria-label="Settings">Settings</button>
-  <button class="btn solid" id="connect">Connect wallet</button>
-</div></nav>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="lc" viewBox="0 0 643 602"><path fill="currentColor" shape-rendering="crispEdges" d="M172 0h109v34h-109zM108 34h173v33h-173zM74 67h172v33h-172zM37 100h176v30h-176zM37 130h135v36h-135zM342 130h232v36h-232zM0 166h140v31h-140zM315 166h293v31h-293zM0 197h140v34h-140zM281 197h362v34h-362zM0 231h140v29h-140zM246 231h163v29h-163zM539 231h104v29h-104zM0 260h140v37h-140zM213 260h163v37h-163zM539 260h104v37h-104zM0 297h140v70h-140zM213 297h129v70h-129zM0 367h140v32h-140zM0 399h376v34h-376zM0 433h376v31h-376zM539 433h104v31h-104zM37 464h372v34h-372zM506 464h137v34h-137zM37 498h606v12h-606zM213 510h395v28h-395zM281 538h293v31h-293zM315 569h224v33h-224z"/></symbol></svg>
 
-<main class="wrap">
-  <div class="hero">
-    <div>
-      <span class="tag">Constant product · Solana · Lean 4</span>
-      <h1>A market written in Lean.</h1>
-      <p class="lede">Swap any two SPL or Token-2022 tokens, or provide liquidity and earn every fee. The program is <b>Lean compiled to sBPF</b>, and its arithmetic is <b>proven in Lean's kernel</b>: a swap never lowers the pool's product, and no deposit or withdrawal lowers what a share is worth. <b>No admin, no fee switch, no upgrade of anyone's pool.</b></p>
-    </div>
-    <div class="zero px">
-      <div class="tag">Platform fee</div>
-      <div class="big">0%</div>
-      <p>Each pool's fee, set when it opens, goes entirely to its liquidity providers. Nothing is taken by this page or by the program.</p>
-    </div>
+<header class="nav" id="nav">
+  <div class="wrap">
+    <a class="brand" href="#top" aria-label="Lean AMM home"><svg viewBox="0 0 643 602" aria-hidden="true"><use href="#lc"/></svg><span class="amm">AMM</span></a>
+    <a class="link opt" href="#trade">Trade</a>
+    <a class="link opt" href="#pools">Pools</a>
+    <a class="link opt" href="#proofs">Proofs</a>
+    <a class="link opt" id="source" href="#">Source</a>
+    <button class="theme" id="settings" type="button" aria-label="Settings"><span>Settings</span></button>
+    <button class="theme" id="theme" type="button" aria-label="Switch between blue and night">
+      <svg viewBox="0 0 7 7" aria-hidden="true"><path fill="currentColor" d="M2 0h3v1H2zM1 1h1v1H1zM0 2h1v3H0zM1 5h1v1H1zM2 6h3v1H2zM5 5h1v1H5zM6 4h1v1H6zM3 1h1v1H3zM2 2h1v3H2zM3 5h2v1H3z"/></svg>
+      <span id="theme-name">Night</span>
+    </button>
+    <button class="btn solid conn" id="connect" type="button">Connect wallet</button>
   </div>
+</header>
 
-  <div class="notice px" id="notice"></div>
-
-  <div class="grid">
-    <div class="card px" id="swap">
-      <h2>Swap</h2>
-      <p class="sub">Exact in. The quote is the program's own formula.</p>
-      <select id="swapPool" aria-label="Pool"></select>
-      <div class="field px"><div class="top"><span>You pay</span><button id="swapMax">Balance <span id="swapBal">—</span></button></div>
-        <div class="row"><input id="swapIn" inputmode="decimal" placeholder="0" autocomplete="off"><span class="tok" id="swapInTok">—</span></div></div>
-      <div class="flip"><button id="swapFlip" aria-label="Swap direction">⇅</button></div>
-      <div class="field px"><div class="top"><span>You receive (at least <span id="swapMin">—</span>)</span></div>
-        <div class="row"><input id="swapOut" placeholder="0" readonly><span class="tok" id="swapOutTok">—</span></div></div>
-      <div class="facts" id="swapFacts"></div>
-      <button class="btn blue" id="swapGo" disabled>Swap</button>
-    </div>
-
-    <div class="card px" id="pools">
-      <h2>Pools</h2>
-      <p class="sub" id="poolsSub">Every pool of the program, read from the chain.</p>
-      <input class="search" id="poolSearch" placeholder="Filter by token or address" autocomplete="off">
-      <table class="pools"><thead><tr><th>Pair</th><th>Fee</th><th>Reserves</th><th>Price</th><th>Yours</th><th></th></tr></thead>
-        <tbody id="poolRows"><tr><td colspan="6" class="empty">Loading…</td></tr></tbody></table>
-    </div>
-  </div>
-
-  <div class="lower">
-    <div class="card px" id="provide">
-      <h2>Provide liquidity</h2>
-      <p class="sub">Deposit both tokens at the pool's price, for LP tokens; withdraw any time.</p>
-      <select id="liqPool" aria-label="Pool"></select>
-      <div class="tabs" role="tablist"><button role="tab" id="tabDep" aria-selected="true">Deposit</button><button role="tab" id="tabWd" aria-selected="false">Withdraw</button></div>
-      <div id="depPane">
-        <div class="field px"><div class="top"><span id="depALab">—</span><button id="depAMax">Balance <span id="depABal">—</span></button></div>
-          <div class="row"><input id="depA" inputmode="decimal" placeholder="0" autocomplete="off"></div></div>
-        <div class="field px"><div class="top"><span id="depBLab">—</span><button id="depBMax">Balance <span id="depBBal">—</span></button></div>
-          <div class="row"><input id="depB" inputmode="decimal" placeholder="0" autocomplete="off"></div></div>
-        <div class="facts" id="depFacts"></div>
-        <button class="btn blue" id="depGo" disabled>Deposit</button>
+<main id="top">
+  <div class="wrap hero">
+    <div class="hero-grid">
+      <div>
+        <span class="hello tag"><i></i>live on Solana mainnet · open source</span>
+        <h1>A market written in Lean.</h1>
+        <p class="lede"><b>Lean AMM</b> is a constant-product market for any two SPL or Token-2022 tokens. The program is
+          Lean compiled to sBPF, and Lean's kernel checks its arithmetic: a swap never lowers the pool's product, and no
+          deposit or withdrawal lowers what anyone's share is worth. <b>No admin, no fee switch, no platform fee.</b></p>
+        <div class="cta">
+          <a class="btn solid" href="#trade">Start trading
+            <svg viewBox="0 0 7 7" aria-hidden="true"><path fill="currentColor" d="M0 3h5v1H0zM3 1h1v1H3zM4 2h1v1H4zM4 4h1v1H4zM3 5h1v1H3zM5 3h1v1H5z"/></svg></a>
+          <a class="btn ghost" id="sourceBtn" href="#">Read the source</a>
+          <a class="more" href="#proofs">or what is proven</a>
+        </div>
       </div>
-      <div id="wdPane" hidden>
-        <div class="field px"><div class="top"><span>LP tokens to return</span><span>You hold <span id="wdBal">—</span></span></div>
-          <div class="row"><input id="wdAmt" inputmode="decimal" placeholder="0" autocomplete="off"></div></div>
-        <div class="pcts"><button data-p="25">25%</button><button data-p="50">50%</button><button data-p="75">75%</button><button data-p="100">All</button></div>
-        <div class="facts" id="wdFacts"></div>
-        <button class="btn blue" id="wdGo" disabled>Withdraw</button>
-      </div>
+      <div class="zero" aria-label="0% platform fee"><div class="big">0%</div><span class="tag">platform fee</span></div>
     </div>
 
-    <div class="card px" id="open">
-      <h2>Open a pool</h2>
-      <p class="sub">Any two tokens, any of four fees. Two transactions: the pool, then its first deposit, which sets the price.</p>
-      <div class="field px"><div class="top"><span>Token A (mint address, or SOL)</span></div><div class="row"><input class="addr" id="openA" placeholder="So11111111111111111111111111111111111111112" autocomplete="off"></div></div>
-      <div class="field px"><div class="top"><span>Token B (mint address)</span></div><div class="row"><input class="addr" id="openB" placeholder="EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v" autocomplete="off"></div></div>
-      <select id="openFee" aria-label="Fee"><option value="1">0.01% fee: pegged pairs</option><option value="5">0.05% fee: close pairs</option><option value="30" selected>0.3% fee: most pairs</option><option value="100">1% fee: volatile pairs</option></select>
-      <div class="field px"><div class="top"><span>First deposit of A</span></div><div class="row"><input id="openAmtA" inputmode="decimal" placeholder="0" autocomplete="off"></div></div>
-      <div class="field px"><div class="top"><span>First deposit of B</span></div><div class="row"><input id="openAmtB" inputmode="decimal" placeholder="0" autocomplete="off"></div></div>
-      <div class="facts" id="openFacts"></div>
-      <button class="btn blue" id="openGo" disabled>Open the pool</button>
+    <div class="live px" aria-label="The program on mainnet">
+      <div class="who"><b>Program · mainnet</b>
+        <span class="state tag" id="state" role="status" aria-live="polite"><i></i><span id="state-text">connecting</span></span></div>
+      <div><span class="lab">address</span><span class="val" id="h-program">—</span></div>
+      <div><span class="lab">pools</span><span class="val" id="h-pools">—</span></div>
+      <div><span class="lab">pool fees to LPs</span><span class="val">100%</span></div>
+      <div><span class="lab">program</span><span class="val">19 KB<small>sBPF v3, no heap</small></span></div>
+      <div><span class="lab">theorems</span><span class="val">9<small>kernel-checked</small></span></div>
     </div>
   </div>
 
-  <section class="why">
-    <div class="card px"><span class="tag">Proven</span><h3>What Lean's kernel checks</h3>
-      <ul><li>A swap never lowers x·y, and never empties a reserve.</li><li>A deposit pays for its shares, rounded up, and never more than you allowed.</li><li>A withdrawal is paid at most its shares' worth, rounded down, and never more than the pool holds.</li></ul></div>
-    <div class="card px"><span class="tag">Refused</span><h3>What the program will not touch</h3>
-      <ul><li>Vaults that are not the pool's own.</li><li>Token-2022 mints with transfer fees, hooks, permanent delegates or pausing.</li><li>Duplicate or substituted accounts.</li><li>Withdrawing shares you do not hold.</li></ul></div>
-    <div class="card px"><span class="tag">Unaudited</span><h3>Read before you deposit</h3>
-      <p>This is new, open-source code. It is tested in Agave's own runtime, but it has not been audited. A pool can be opened by anyone for any token: check the mint addresses yourself. Only use what you can afford to lose.</p></div>
+  <div class="slab-gap"></div>
+  <section class="paper" id="trade">
+    <div class="wrap">
+      <div class="head">
+        <div><span class="tag">01 · trade</span><h2>Swap, provide, open a pool.</h2></div>
+        <p class="intro">Every quote is the program's own formula, worked out in your browser from what the chain holds. Each
+          transaction goes to your wallet to sign; nothing passes through a server, and nothing is taken on the way.</p>
+      </div>
+      <div class="notice px" id="notice"></div>
+      <div class="trade">
+        <div class="card px" id="swap">
+          <span class="tag">Swap</span>
+          <select id="swapPool" aria-label="Pool"></select>
+          <div class="field px"><div class="top"><span>You pay</span><button id="swapMax" type="button">Balance <span id="swapBal">—</span></button></div>
+            <div class="row"><input id="swapIn" inputmode="decimal" placeholder="0" autocomplete="off"><span class="tok" id="swapInTok">—</span></div></div>
+          <div class="flip"><button id="swapFlip" type="button" aria-label="Swap direction">⇅</button></div>
+          <div class="field px"><div class="top"><span>You receive (at least <span id="swapMin">—</span>)</span></div>
+            <div class="row"><input id="swapOut" placeholder="0" readonly><span class="tok" id="swapOutTok">—</span></div></div>
+          <div class="facts" id="swapFacts"></div>
+          <button class="btn go" id="swapGo" type="button" disabled>Swap</button>
+        </div>
+        <div class="card px" id="pools">
+          <span class="tag">Pools</span>
+          <p class="sub" id="poolsSub">Every pool of the program, read from the chain.</p>
+          <input class="search px" id="poolSearch" placeholder="Filter by token or address" autocomplete="off">
+          <table class="pools"><thead><tr><th>Pair</th><th>Fee</th><th>Reserves</th><th>Price</th><th>Yours</th><th></th></tr></thead>
+            <tbody id="poolRows"><tr><td colspan="6" class="empty">Loading…</td></tr></tbody></table>
+        </div>
+      </div>
+      <div class="trade">
+        <div class="card px" id="provide">
+          <span class="tag">Provide liquidity</span>
+          <p class="sub">Deposit both tokens at the pool's price for LP tokens, and earn every fee; withdraw any time.</p>
+          <select id="liqPool" aria-label="Pool"></select>
+          <div class="tabs" role="tablist"><button role="tab" id="tabDep" type="button" aria-selected="true">Deposit</button><button role="tab" id="tabWd" type="button" aria-selected="false">Withdraw</button></div>
+          <div id="depPane">
+            <div class="field px"><div class="top"><span id="depALab">—</span><button id="depAMax" type="button">Balance <span id="depABal">—</span></button></div>
+              <div class="row"><input id="depA" inputmode="decimal" placeholder="0" autocomplete="off"></div></div>
+            <div class="field px"><div class="top"><span id="depBLab">—</span><button id="depBMax" type="button">Balance <span id="depBBal">—</span></button></div>
+              <div class="row"><input id="depB" inputmode="decimal" placeholder="0" autocomplete="off"></div></div>
+            <div class="facts" id="depFacts"></div>
+            <button class="btn go" id="depGo" type="button" disabled>Deposit</button>
+          </div>
+          <div id="wdPane" hidden>
+            <div class="field px"><div class="top"><span>LP tokens to return</span><span>You hold <span id="wdBal">—</span></span></div>
+              <div class="row"><input id="wdAmt" inputmode="decimal" placeholder="0" autocomplete="off"></div></div>
+            <div class="pcts"><button data-p="25" type="button">25%</button><button data-p="50" type="button">50%</button><button data-p="75" type="button">75%</button><button data-p="100" type="button">All</button></div>
+            <div class="facts" id="wdFacts"></div>
+            <button class="btn go" id="wdGo" type="button" disabled>Withdraw</button>
+          </div>
+        </div>
+        <div class="card px" id="open">
+          <span class="tag">Open a pool</span>
+          <p class="sub">Any two tokens, any of four fees. Two transactions: the pool, then its first deposit, which sets the price.</p>
+          <div class="field px"><div class="top"><span>Token A: a mint address, or SOL</span></div><div class="row"><input class="addr" id="openA" placeholder="SOL" autocomplete="off"></div></div>
+          <div class="field px"><div class="top"><span>Token B: a mint address</span></div><div class="row"><input class="addr" id="openB" placeholder="EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v" autocomplete="off"></div></div>
+          <select id="openFee" aria-label="Fee"><option value="1">0.01% fee: pegged pairs</option><option value="5">0.05% fee: close pairs</option><option value="30" selected>0.3% fee: most pairs</option><option value="100">1% fee: volatile pairs</option></select>
+          <div class="field px"><div class="top"><span>First deposit of A</span></div><div class="row"><input id="openAmtA" inputmode="decimal" placeholder="0" autocomplete="off"></div></div>
+          <div class="field px"><div class="top"><span>First deposit of B</span></div><div class="row"><input id="openAmtB" inputmode="decimal" placeholder="0" autocomplete="off"></div></div>
+          <div class="facts" id="openFacts"></div>
+          <button class="btn go" id="openGo" type="button" disabled>Open the pool</button>
+        </div>
+      </div>
+    </div>
   </section>
 
-  <footer><span>Lean AMM · Apache-2.0 · built on lean-svm by Anatoly Yakovenko · from the makers of <a href="https://leanclient.app">Lean Client</a></span><span id="programLine"></span></footer>
+  <div class="slab-gap"></div>
+  <section class="paper" id="proofs">
+    <div class="wrap">
+      <div class="head">
+        <div><span class="tag">02 · proofs</span><h2>What the kernel checks, and what the program refuses.</h2></div>
+        <p class="intro">The arithmetic is proven in Lean; the rest is tested in Agave's own runtime, attacks included.
+          Neither is an audit. Pools are open to any token: check the mint addresses of what you trade, and use only what you
+          can afford to lose.</p>
+      </div>
+      <div class="grid g3">
+        <div class="card px lift"><span class="tag">Proven</span><h3>What Lean's kernel checks</h3>
+          <ul><li>A swap never lowers x·y, and never empties a reserve.</li><li>A deposit pays for its shares, rounded up, and never more than you allowed.</li><li>A withdrawal is paid at most its shares' worth, rounded down, and never more than the pool holds.</li></ul></div>
+        <div class="card px lift"><span class="tag">Refused</span><h3>What the program won't touch</h3>
+          <ul><li>Vaults that aren't the pool's own.</li><li>Token-2022 mints with transfer fees, hooks, permanent delegates or pausing.</li><li>Duplicate or substituted accounts.</li><li>Withdrawing shares you don't hold.</li></ul></div>
+        <div class="card px lift"><span class="tag">Verifiable</span><h3>The bytes on chain are the source</h3>
+          <p>The build is reproducible: compile the repository and the program's SHA-256 is the one deployed. 56 checks in
+            Agave's runtime, a 2,000-step random run, and the page's own transactions tested end to end. Not audited.</p></div>
+      </div>
+    </div>
+  </section>
+  <div class="slab-gap"></div>
 </main>
 
-<dialog id="walletDialog"><div class="menu px"><h3>Connect a wallet</h3><div id="walletList"></div><p class="sub" id="noWallet" hidden style="color:var(--ink-3);font-size:14px">No Solana wallet found in this browser. Install Phantom, Solflare or Backpack, then reload.</p></div></dialog>
+<footer>
+  <div class="wrap">
+    <div class="lc"><svg viewBox="0 0 643 602" style="color: #fff" aria-hidden="true"><use href="#lc"/></svg></div>
+    <p><b>Lean AMM</b>A constant-product market written in Lean, with no platform fee. Apache-2.0, built on toly's
+      <a href="https://github.com/aeyakovenko/lean-svm">lean-svm</a>, from the makers of <a href="https://leanclient.app">Lean Client</a>.</p>
+    <nav aria-label="More">
+      <a id="footSource" href="#">GitHub</a>
+      <a id="footProgram" href="#">The program</a>
+      <a href="https://leanclient.app">Lean Client</a>
+      <a href="#top">Back to top</a>
+    </nav>
+  </div>
+</footer>
+
+<dialog id="walletDialog"><div class="menu px"><h3>Connect a wallet</h3><div id="walletList"></div><p class="sub" id="noWallet" hidden>No Solana wallet found in this browser. Install Phantom, Solflare or Backpack, then reload.</p></div></dialog>
 <dialog id="settingsDialog"><div class="menu px"><h3>Settings</h3>
   <label for="setRpc">RPC endpoint</label><input id="setRpc">
   <label for="setSlip">Slippage tolerance (%)</label><input id="setSlip" inputmode="decimal">
   <label for="setPrio">Priority fee (micro-lamports per compute unit)</label><input id="setPrio" inputmode="numeric">
-  <div style="display:flex;gap:8px;margin-top:16px"><button class="btn blue" id="setSave" style="height:44px">Save</button></div></div></dialog>
+  <button class="btn go" id="setSave" type="button">Save</button></div></dialog>
 <div id="toasts" aria-live="polite"></div>
 
 <script src="config.js"></script>
