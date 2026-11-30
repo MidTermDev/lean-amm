@@ -1,0 +1,22 @@
+# make          the program: build/lean_amm.so (needs Lean 4.36: lean-toolchain)
+# make test     run it in LiteSVM (Agave's runtime) against every check in tests/
+# make proofs   what each theorem of LeanAmm.Math rests on
+# make web      the market page's bundle, web/app.js
+LAKE ?= lake
+
+build/lean_amm.so: LeanAmm.lean LeanAmm/*.lean lakefile.toml lean-toolchain
+	$(LAKE) build
+	mkdir -p build
+	$(LAKE) exe lean-svm build LeanAmm.Program LeanAmm.entrypoint -o build/lean_amm.so
+	sha256sum build/lean_amm.so
+
+test: build/lean_amm.so
+	cargo run --release --manifest-path tests/Cargo.toml
+
+proofs:
+	$(LAKE) env lean scripts/Axioms.lean
+
+web:
+	cd web && npm ci && npm run build
+
+.PHONY: test proofs web
