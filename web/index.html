@@ -326,12 +326,25 @@
     .live > div { border-left: 0 !important; border-top: 1px solid var(--paper-3); }
     .live > div:first-child { grid-column: 1 / -1; border-top: 0; }
     .theme span, .nav .gh { display: none; }
+    .nav .wrap { gap: 4px; }
+    .brand { gap: 8px; }
+    .nav a.link.home { padding: 8px 4px; font-size: 14px; white-space: nowrap; }
+    .nav a.link.home::after { left: 4px; right: 4px; }
+    .nav a.link.home span, .nav .conn .wide { display: none; }
+    .theme { padding: 0 10px; margin-left: 2px; }
+    .nav .conn { padding: 0 12px; margin-left: 4px; white-space: nowrap; }
     section { padding: 72px 0 80px; }
     .card { padding: 20px; }
     .pools th:nth-child(4), .pools td:nth-child(4) { display: none; }
     footer .wrap { grid-template-columns: 1fr; gap: 24px; }
     footer nav { grid-auto-flow: row; }
   }
+  @media (max-width: 400px) {
+    .wrap { padding: 0 14px; }
+    .nav .wrap { gap: 0; }
+    .nav a.link.home { font-size: 13px; }
+  }
+  @media (max-width: 350px) { #theme { display: none; } }
   @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 </style>
 </head>
@@ -345,12 +358,16 @@
     <a class="link opt" href="#pools">Pools</a>
     <a class="link opt" href="#proofs">Proofs</a>
     <a class="link opt" id="source" href="#">Source</a>
-    <button class="theme" id="settings" type="button" aria-label="Settings"><span>Settings</span></button>
+    <a class="link home" href="https://leanclient.app">Lean Client <span aria-hidden="true">↗</span></a>
+    <button class="theme" id="settings" type="button" aria-label="Settings">
+      <svg viewBox="0 0 7 7" aria-hidden="true"><path fill="currentColor" d="M0 1h7v1H0zM4 0h2v3H4zM0 5h7v1H0zM1 4h2v3H1z"/></svg>
+      <span>Settings</span>
+    </button>
     <button class="theme" id="theme" type="button" aria-label="Switch between blue and night">
       <svg viewBox="0 0 7 7" aria-hidden="true"><path fill="currentColor" d="M2 0h3v1H2zM1 1h1v1H1zM0 2h1v3H0zM1 5h1v1H1zM2 6h3v1H2zM5 5h1v1H5zM6 4h1v1H6zM3 1h1v1H3zM2 2h1v3H2zM3 5h2v1H3z"/></svg>
       <span id="theme-name">Night</span>
     </button>
-    <button class="btn solid conn" id="connect" type="button">Connect wallet</button>
+    <button class="btn solid conn" id="connect" type="button"><span>Connect<span class="wide"> wallet</span></span></button>
   </div>
 </header>
 

@@ -96,7 +96,7 @@ function showWallets() {
 wallets.on("register", showWallets);
 
 function onWallet() {
-  $("connect").textContent = user ? tokens.short(user) : "Connect wallet";
+  $("connect").innerHTML = user ? tokens.short(user) : '<span>Connect<span class="wide"> wallet</span></span>';
   held = null;
   refreshBalances().then(render);
 }
