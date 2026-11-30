@@ -3,6 +3,7 @@
 # make proofs   what each theorem of LeanAmm.Math rests on
 # make web      the market page's bundle, web/app.js
 # make onchain PROGRAM=<address> [URL=…]   is that program this build, the one the proofs are about?
+# make verify-image   the image solana-verify builds it in (verify/Dockerfile)
 LAKE ?= lake
 
 build/lean_amm.so: LeanAmm.lean LeanAmm/*.lean lakefile.toml lean-toolchain
@@ -21,7 +22,10 @@ onchain: build/lean_amm.so
 	$(LAKE) build
 	scripts/onchain.sh $(PROGRAM) $(or $(URL),mainnet-beta)
 
+verify-image:
+	docker build -t lean-amm-verify verify
+
 web:
 	cd web && npm ci && npm run build
 
-.PHONY: test proofs onchain web
+.PHONY: test proofs onchain verify-image web
