@@ -36,6 +36,7 @@ const KNOWN = {
   mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So: "mSOL",
   J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn: "JitoSOL",
   "2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo": "PYUSD",
+  B2HU7PEkoKmhkMhfZa5tFN3YJdwLeLq6Fg85saoo111: "LEAN", // Lean Client's token (leanclient.app)
 };
 const symbols = new Map(Object.entries(KNOWN));
 const METAPLEX = new PublicKey("metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s");
