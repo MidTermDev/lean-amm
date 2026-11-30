@@ -192,6 +192,55 @@ that grows with both will do: only proportions matter after). -/
 @[inline] def firstShares (a b : UInt64) : UInt64 :=
   if b <= 0xFFFFFFFFFFFFFFFF / a then isqrt64 (a * b) else isqrt64 a * isqrt64 b
 
+/-! ## The arithmetic of each instruction
+
+Each instruction's amounts are worked out by one of these functions, which the instruction calls and
+then acts on: the tokens it moves and the counts it writes are these functions' results. `LeanAmm.Verify`
+proves, of these very functions as lean-svm runs them, that whenever one succeeds its results are the
+formulas of `LeanAmm.Math` and keep the pool's invariants. -/
+
+/-- A swap of `amountIn` into a pool holding `resIn` of that token and `resOut` of the other, with a
+fee of `fee`: what it pays out, and the two reserves after. Refused if either reserve is empty, the fee
+is above the cap, or the swap would pay nothing, less than `minOut`, or the whole reserve. -/
+def swapStep (resIn resOut amountIn minOut : UInt64) (fee : UInt16) : SolanaM (UInt64 × UInt64 × UInt64) := do
+  SolanaM.require (resIn > 0 && resOut > 0) Err.insufficientFunds
+  SolanaM.require (fee <= maxFee) Err.invalidArgument
+  let inAfterFee ← mulDiv64 amountIn (10000 - fee.toUInt64) 10000
+  let total ← checkedAdd64 resIn inAfterFee
+  let out ← mulDiv64 inAfterFee resOut total
+  SolanaM.require (out > 0 && out >= minOut && out < resOut) Err.invalidArgument
+  let newIn ← checkedAdd64 resIn amountIn
+  return (out, newIn, resOut - out)
+
+/-- A deposit of up to `maxA` and `maxB` into a pool holding `resA` and `resB` with `supply` shares:
+the shares it gets, what it pays of each, and the reserves and supply after. Refused for an empty pool
+(the first deposit is `firstShares`), or fewer shares than `minShares`. -/
+def depositStep (maxA maxB resA resB supply minShares : UInt64) :
+    SolanaM (UInt64 × UInt64 × UInt64 × UInt64 × UInt64 × UInt64) := do
+  SolanaM.require (supply > 0) Err.invalidArgument
+  let sA ← mulDiv64 maxA supply resA
+  let sB ← mulDiv64 maxB supply resB
+  let shares := if sA <= sB then sA else sB
+  SolanaM.require (shares > 0 && shares >= minShares) Err.invalidArgument
+  let payA ← mulDiv64Ceil shares resA supply
+  let payB ← mulDiv64Ceil shares resB supply
+  SolanaM.require (payA <= maxA && payB <= maxB) Err.invalidArgument
+  let newA ← checkedAdd64 resA payA
+  let newB ← checkedAdd64 resB payB
+  let newSupply ← checkedAdd64 supply shares
+  return (shares, payA, payB, newA, newB, newSupply)
+
+/-- A withdrawal of `shares` from a pool holding `resA` and `resB` with `supply` shares: what it pays
+of each, and the reserves and supply after. Refused for no shares, the locked shares, or less than
+`minA` or `minB`. -/
+def withdrawStep (shares resA resB supply minA minB : UInt64) :
+    SolanaM (UInt64 × UInt64 × UInt64 × UInt64 × UInt64) := do
+  SolanaM.require (shares > 0 && supply > locked && shares <= supply - locked) Err.invalidArgument
+  let outA ← mulDiv64 shares resA supply
+  let outB ← mulDiv64 shares resB supply
+  SolanaM.require (outA >= minA && outB >= minB) Err.invalidArgument
+  return (outA, outB, resA - outA, resB - outB, supply - shares)
+
 /-! ## Instructions -/
 
 @[noinline] def openPool (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) : SolanaM Unit := do
@@ -313,20 +362,14 @@ structure Liquidity where
     storeU64 d offResB maxB
     storeU64 d offShares shares
   else
-    -- as many shares as the scarcer side pays for (Math.sharesFor), each paid for rounded up (Math.cost)
-    let sA ← mulDiv64 maxA supply resA
-    let sB ← mulDiv64 maxB supply resB
-    let shares := if sA <= sB then sA else sB
-    SolanaM.require (shares > 0 && shares >= minShares) Err.invalidArgument
-    let payA ← mulDiv64Ceil shares resA supply
-    let payB ← mulDiv64Ceil shares resB supply
-    SolanaM.require (payA <= maxA && payB <= maxB) Err.invalidArgument
+    -- as many shares as the scarcer side pays for, each paid for rounded up (depositStep)
+    let (shares, payA, payB, newA, newB, newSupply) ← depositStep maxA maxB resA resB supply minShares
     tokenTransferChecked l.progA l.userA l.mintA l.vaultA l.user payA decA
     tokenTransferChecked l.progB l.userB l.mintB l.vaultB l.user payB decB
     tokenMintToSigned l.tokenProg l.lpMint l.userLp l.auth shares tagAuth (AccountView.keyPtr l.pool) bump
-    storeU64 d offResA (← checkedAdd64 resA payA)
-    storeU64 d offResB (← checkedAdd64 resB payB)
-    storeU64 d offShares (← checkedAdd64 supply shares)
+    storeU64 d offResA newA
+    storeU64 d offResB newB
+    storeU64 d offShares newSupply
 
 @[noinline] def withdraw (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) : SolanaM Unit := do
   SolanaM.require (ixLen >= 25) Err.invalidInstructionData
@@ -338,11 +381,8 @@ structure Liquidity where
   let resA ← loadU64 d offResA
   let resB ← loadU64 d offResB
   let supply ← loadU64 d offShares
-  SolanaM.require (shares > 0 && supply > locked && shares <= supply - locked) Err.invalidArgument
-  -- each share paid what it is worth, rounded down (Math.payout)
-  let outA ← mulDiv64 shares resA supply
-  let outB ← mulDiv64 shares resB supply
-  SolanaM.require (outA >= minA && outB >= minB) Err.invalidArgument
+  -- each share paid what it is worth, rounded down (withdrawStep)
+  let (outA, outB, newA, newB, newSupply) ← withdrawStep shares resA resB supply minA minB
   let bump ← loadU8 d offBump
   let decA ← loadU8 d offDecA
   let decB ← loadU8 d offDecB
@@ -350,9 +390,9 @@ structure Liquidity where
   tokenBurn l.tokenProg l.userLp l.lpMint l.user shares
   tokenTransferCheckedSigned l.progA l.vaultA l.mintA l.userA l.auth outA decA tagAuth (AccountView.keyPtr l.pool) bump
   tokenTransferCheckedSigned l.progB l.vaultB l.mintB l.userB l.auth outB decB tagAuth (AccountView.keyPtr l.pool) bump
-  storeU64 d offResA (resA - outA)
-  storeU64 d offResB (resB - outB)
-  storeU64 d offShares (supply - shares)
+  storeU64 d offResA newA
+  storeU64 d offResB newB
+  storeU64 d offShares newSupply
 
 @[noinline] def swap (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) : SolanaM Unit := do
   SolanaM.require (ixLen >= 18) Err.invalidInstructionData
@@ -389,15 +429,12 @@ structure Liquidity where
   let decOut ← loadU8 d (if aToB then offDecB else offDecA)
   let fee ← loadU16 d offFee
   let bump ← loadU8 d offBump
-  SolanaM.require (resIn > 0 && resOut > 0) Err.insufficientFunds
-  -- Math.swapOut: the fee stays in the pool
-  let inAfterFee ← mulDiv64 amountIn (10000 - fee.toUInt64) 10000
-  let out ← mulDiv64 inAfterFee resOut (← checkedAdd64 resIn inAfterFee)
-  SolanaM.require (out > 0 && out >= minOut && out < resOut) Err.invalidArgument
+  -- the fee stays in the pool (swapStep)
+  let (out, newIn, newOut) ← swapStep resIn resOut amountIn minOut fee
   tokenTransferChecked progIn userIn mintIn vaultIn user amountIn decIn
   tokenTransferCheckedSigned progOut vaultOut mintOut userOut auth out decOut tagAuth (AccountView.keyPtr pool) bump
-  storeU64 d (if aToB then offResA else offResB) (← checkedAdd64 resIn amountIn)
-  storeU64 d (if aToB then offResB else offResA) (resOut - out)
+  storeU64 d (if aToB then offResA else offResB) newIn
+  storeU64 d (if aToB then offResB else offResA) newOut
 
 def entrypoint (input : Ptr) : SolanaM Unit := do
   let (n, a0, ix, progId) ← Input.parseIxOnly input

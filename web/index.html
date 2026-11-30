@@ -225,10 +225,74 @@
   .pools tr:hover td { background: var(--paper); }
   .pair { font-weight: 600; }
   .pair small { display: block; font: 12px var(--mono); color: var(--ink-3); }
+  .pairicons { display: inline-flex; vertical-align: middle; margin-right: 8px; }
+  .pairicons .ticon { width: 22px; height: 22px; }
+  .pairicons .ticon + .ticon { margin-left: -6px; }
   .chip { display: inline-block; font: 400 12px var(--pixel); padding: 4px 6px; background: var(--paper); color: var(--accent); }
   .act { background: none; border: 0; color: var(--accent); font: 600 14px var(--sans); cursor: pointer; padding: 4px 6px; }
   .empty { color: var(--ink-3); padding: 30px 10px; text-align: center; }
   .card ul { margin: 0; padding-left: 18px; color: var(--ink-2); display: grid; gap: 4px; font-size: 15.5px; }
+  .tokbtn { display: inline-flex; align-items: center; gap: 8px; border: 0; cursor: pointer; background: var(--paper-2); color: var(--ink);
+    font: 600 15px var(--sans); padding: 6px 10px 6px 6px; white-space: nowrap; flex: none; }
+  .tokbtn::after { content: ""; width: 7px; height: 7px; border: solid var(--ink-2); border-width: 0 2px 2px 0; transform: translateY(-2px) rotate(45deg); margin: 0 2px 0 4px; }
+  .tokbtn:hover { background: var(--paper-3); }
+  .tokbtn.empty { background: var(--accent); color: #fff; padding-left: 12px; }
+  .tokbtn.empty::after { border-color: #fff; }
+  .tokbtn.big { flex: 1; justify-content: flex-start; padding: 10px 12px 10px 10px; font-size: 16px; background: var(--paper); min-width: 0; }
+  .tokbtn.big.empty { background: var(--accent); }
+  .tokbtn .sym { overflow: hidden; text-overflow: ellipsis; }
+  .ticon { width: 26px; height: 26px; flex: none; display: inline-grid; place-items: center; overflow: hidden; background: var(--paper-3); color: var(--ink-2);
+    font: 400 12px var(--pixel); clip-path: polygon(0 4px,4px 4px,4px 0,calc(100% - 4px) 0,calc(100% - 4px) 4px,100% 4px,100% calc(100% - 4px),calc(100% - 4px) calc(100% - 4px),calc(100% - 4px) 100%,4px 100%,4px calc(100% - 4px),0 calc(100% - 4px)); }
+  .ticon img { width: 100%; height: 100%; object-fit: cover; }
+  .usd { font-size: 12.5px; color: var(--ink-3); min-height: 16px; margin-top: 2px; }
+  .route { font-size: 13px; color: var(--ink-3); margin: 10px 0 0; }
+  .route b { color: var(--ink-2); font-weight: 600; }
+  .pairsel { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
+  .pairflip { width: 34px; height: 34px; flex: none; border: 0; background: var(--accent); color: #fff; cursor: pointer; font-size: 16px; }
+  .checks { display: grid; gap: 6px; margin: 4px 0 12px; font-size: 13.5px; }
+  .checks:empty { display: none; }
+  .checks div { padding: 8px 10px; background: var(--paper); color: var(--ink-2); }
+  .checks .bad { color: var(--bad); }
+  .checks .warn { color: #8a5a00; }
+  .checks a, .checks button { color: var(--accent); background: none; border: 0; padding: 0; font: 600 13.5px var(--sans); cursor: pointer; text-decoration: underline; }
+  .lbl { font-size: 13px; color: var(--ink-3); margin: 4px 0 6px; }
+  .tiers { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-bottom: 12px; }
+  .tiers button { border: 0; background: var(--paper); color: var(--ink); cursor: pointer; padding: 10px 6px; display: grid; gap: 2px; text-align: center; box-shadow: inset 0 0 0 2px transparent; }
+  .tiers button b { font: 600 15px var(--display); }
+  .tiers button small { font-size: 11.5px; color: var(--ink-3); }
+  .tiers button[aria-pressed="true"] { box-shadow: inset 0 0 0 2px var(--accent); color: var(--accent); }
+  .pricebox { background: var(--paper); padding: 12px 14px; margin: 4px 0 10px; font-size: 14px; color: var(--ink-2); display: grid; gap: 6px; }
+  .pricebox .line { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  .pricebox b { color: var(--ink); font-weight: 600; }
+  .pricebox .off { color: var(--bad); }
+  .pricebox .close { color: var(--ok); }
+  .pricebox button { justify-self: start; border: 0; background: var(--accent); color: #fff; font: 600 13.5px var(--sans); padding: 6px 10px; cursor: pointer; }
+  .stepper { list-style: none; padding: 0; margin: 0 0 14px; display: flex; gap: 8px; font-size: 13px; color: var(--ink-3); counter-reset: s; }
+  .stepper li { flex: 1; display: flex; align-items: center; gap: 8px; }
+  .stepper li::before { counter-increment: s; content: counter(s); width: 22px; height: 22px; display: inline-grid; place-items: center; background: var(--paper-3); color: var(--ink-2); font: 400 12px var(--pixel); }
+  .stepper li.now { color: var(--ink); font-weight: 600; } .stepper li.now::before { background: var(--accent); color: #fff; }
+  .stepper li.done { color: var(--ok); } .stepper li.done::before { content: "✓"; background: var(--ok); color: #fff; }
+  .picker { width: min(460px, 94vw); max-height: min(720px, 90vh); display: flex; flex-direction: column; }
+  .phead { display: flex; justify-content: space-between; align-items: center; }
+  .phead h3 { margin: 0; }
+  .phead button { border: 0; background: none; font-size: 18px; color: var(--ink-3); cursor: pointer; }
+  .picker > input { margin: 12px 0 10px; font: 15px var(--sans) !important; padding: 12px !important; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+  .chip-t { display: inline-flex; align-items: center; gap: 6px; border: 0; background: var(--paper-2); color: var(--ink); font: 600 13.5px var(--sans); padding: 4px 9px 4px 4px; cursor: pointer; }
+  .chip-t .ticon { width: 20px; height: 20px; }
+  .chip-t:hover, .trow:hover { background: var(--paper-3); }
+  .plist { overflow-y: auto; min-height: 120px; flex: 1; margin: 0 -6px; }
+  .psec { font: 400 11px var(--pixel); text-transform: uppercase; color: var(--ink-3); padding: 10px 6px 6px; }
+  .trow { display: flex; align-items: center; gap: 10px; width: 100%; border: 0; background: none; padding: 9px 6px; cursor: pointer; text-align: left; color: var(--ink); }
+  .trow .ticon { width: 32px; height: 32px; }
+  .tname { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; }
+  .tname b { font-weight: 600; font-size: 15px; }
+  .tname small { width: 100%; color: var(--ink-3); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .badge { font: 400 10px var(--pixel); text-transform: uppercase; padding: 2px 5px; background: var(--paper-2); color: var(--ink-2); }
+  .badge.ok { color: var(--ok); } .badge.warn { color: #8a5a00; background: #fff4d6; }
+  .tbal { text-align: right; font: 13px var(--mono); color: var(--ink); }
+  .tbal small { display: block; color: var(--ink-3); font-size: 11.5px; }
+  .pnote { font-size: 12px; color: var(--ink-3); margin: 10px 0 0; }
   dialog { border: 0; padding: 0; background: transparent; }
   dialog::backdrop { background: rgba(0, 1, 60, .6); }
   .menu { background: var(--paper); color: var(--ink); padding: 22px; width: min(390px, 92vw); }
@@ -332,12 +396,14 @@
       <div class="trade">
         <div class="card px" id="swap">
           <span class="tag">Swap</span>
-          <select id="swapPool" aria-label="Pool"></select>
           <div class="field px"><div class="top"><span>You pay</span><button id="swapMax" type="button">Balance <span id="swapBal">—</span></button></div>
-            <div class="row"><input id="swapIn" inputmode="decimal" placeholder="0" autocomplete="off"><span class="tok" id="swapInTok">—</span></div></div>
+            <div class="row"><input id="swapIn" inputmode="decimal" placeholder="0" autocomplete="off"><button class="tokbtn" id="swapInBtn" type="button">Select</button></div>
+            <div class="usd" id="swapInUsd"></div></div>
           <div class="flip"><button id="swapFlip" type="button" aria-label="Swap direction">⇅</button></div>
           <div class="field px"><div class="top"><span>You receive (at least <span id="swapMin">—</span>)</span></div>
-            <div class="row"><input id="swapOut" placeholder="0" readonly><span class="tok" id="swapOutTok">—</span></div></div>
+            <div class="row"><input id="swapOut" placeholder="0" readonly><button class="tokbtn" id="swapOutBtn" type="button">Select</button></div>
+            <div class="usd" id="swapOutUsd"></div></div>
+          <div class="route" id="swapRoute"></div>
           <div class="facts" id="swapFacts"></div>
           <button class="btn go" id="swapGo" type="button" disabled>Swap</button>
         </div>
@@ -373,13 +439,27 @@
         </div>
         <div class="card px" id="open">
           <span class="tag">Open a pool</span>
-          <p class="sub">Any two tokens, any of four fees. Two transactions: the pool, then its first deposit, which sets the price.</p>
-          <div class="field px"><div class="top"><span>Token A: a mint address, or SOL</span></div><div class="row"><input class="addr" id="openA" placeholder="SOL" autocomplete="off"></div></div>
-          <div class="field px"><div class="top"><span>Token B: a mint address</span></div><div class="row"><input class="addr" id="openB" placeholder="EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v" autocomplete="off"></div></div>
-          <select id="openFee" aria-label="Fee"><option value="1">0.01% fee: pegged pairs</option><option value="5">0.05% fee: close pairs</option><option value="30" selected>0.3% fee: most pairs</option><option value="100">1% fee: volatile pairs</option></select>
-          <div class="field px"><div class="top"><span>First deposit of A</span></div><div class="row"><input id="openAmtA" inputmode="decimal" placeholder="0" autocomplete="off"></div></div>
-          <div class="field px"><div class="top"><span>First deposit of B</span></div><div class="row"><input id="openAmtB" inputmode="decimal" placeholder="0" autocomplete="off"></div></div>
+          <p class="sub">Pick two tokens and a fee, then the first deposit, which sets the price. Two transactions: the pool, then that deposit.</p>
+          <div class="pairsel">
+            <button class="tokbtn big" id="openABtn" type="button">Select token</button>
+            <button class="pairflip" id="openFlip" type="button" aria-label="Swap the two tokens">⇄</button>
+            <button class="tokbtn big" id="openBBtn" type="button">Select token</button>
+          </div>
+          <div class="checks" id="openChecks"></div>
+          <div class="lbl">Fee, all of it paid to liquidity providers</div>
+          <div class="tiers" id="openTiers">
+            <button type="button" data-fee="1"><b>0.01%</b><small>stable pairs</small></button>
+            <button type="button" data-fee="5"><b>0.05%</b><small>close pairs</small></button>
+            <button type="button" data-fee="30" aria-pressed="true"><b>0.3%</b><small>most pairs</small></button>
+            <button type="button" data-fee="100"><b>1%</b><small>volatile pairs</small></button>
+          </div>
+          <div class="field px"><div class="top"><span>First deposit of <span id="openALab">A</span></span><button id="openAMax" type="button">Balance <span id="openABal">—</span></button></div>
+            <div class="row"><input id="openAmtA" inputmode="decimal" placeholder="0" autocomplete="off"></div><div class="usd" id="openAUsd"></div></div>
+          <div class="field px"><div class="top"><span>First deposit of <span id="openBLab">B</span></span><button id="openBMax" type="button">Balance <span id="openBBal">—</span></button></div>
+            <div class="row"><input id="openAmtB" inputmode="decimal" placeholder="0" autocomplete="off"></div><div class="usd" id="openBUsd"></div></div>
+          <div class="pricebox px" id="openPrice" hidden></div>
           <div class="facts" id="openFacts"></div>
+          <ol class="stepper" id="openSteps"><li data-s="1">Open the pool</li><li data-s="2">First deposit</li></ol>
           <button class="btn go" id="openGo" type="button" disabled>Open the pool</button>
         </div>
       </div>
@@ -424,6 +504,13 @@
 </footer>
 
 <dialog id="walletDialog"><div class="menu px"><h3>Connect a wallet</h3><div id="walletList"></div><p class="sub" id="noWallet" hidden>No Solana wallet found in this browser. Install Phantom, Solflare or Backpack, then reload.</p></div></dialog>
+<dialog id="tokenDialog"><div class="menu picker px">
+  <div class="phead"><h3 id="pickTitle">Select a token</h3><button type="button" id="pickClose" aria-label="Close">✕</button></div>
+  <input id="pickSearch" placeholder="Name, symbol or mint address" autocomplete="off" spellcheck="false">
+  <div class="chips" id="pickPopular"></div>
+  <div class="plist" id="pickList"></div>
+  <p class="pnote">Names and icons come from Jupiter's token list, which marks the tokens it has verified. Anyone can make a token with any name: the start of its mint address is shown so that a look-alike can't pass for the real one.</p>
+</div></dialog>
 <dialog id="settingsDialog"><div class="menu px"><h3>Settings</h3>
   <label for="setRpc">RPC endpoint</label><input id="setRpc">
   <label for="setSlip">Slippage tolerance (%)</label><input id="setSlip" inputmode="decimal">

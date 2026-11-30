@@ -1,14 +1,14 @@
 // The page's way to the chain: the page asks here, and this asks the RPC node named by HELIUS_RPC_URL
 // (`vercel env add HELIUS_RPC_URL production`; any mainnet RPC URL will do), whose key so never reaches
 // the browser; without one, mainnet's public RPC, which refuses browsers but not servers. Only what the
-// page needs is passed on: listing this program's pools, reading accounts, sending and following a
-// transaction. It is not an open RPC proxy.
+// page needs is passed on: listing this program's pools, reading accounts (and a wallet's token
+// accounts, for its token list), sending and following a transaction. It is not an open RPC proxy.
 const UPSTREAM = process.env.HELIUS_RPC_URL || process.env.RPC_URL || "https://api.mainnet-beta.solana.com";
 const PROGRAM = process.env.LEAN_AMM_PROGRAM || "AMXwyCL9aEBrbEWdMEi1ro89VCwPhNrQPdeRkGCf9n8E";
 const ALLOWED = new Set([
   "getProgramAccounts", "getMultipleAccounts", "getAccountInfo", "getBalance", "getLatestBlockhash",
   "getMinimumBalanceForRentExemption", "getBlockHeight", "getSignatureStatuses", "sendTransaction",
-  "simulateTransaction", "getTokenAccountBalance", "getSlot",
+  "simulateTransaction", "getTokenAccountBalance", "getSlot", "getTokenAccountsByOwner",
 ]);
 
 function refuse(res, id, message) {

@@ -1,5 +1,9 @@
 import LeanAmm.Math
--- What each theorem rests on: Lean's own axioms at most (propext, Quot.sound, Classical.choice), no sorry.
+import LeanAmm.Verify
+-- What each theorem rests on. LeanAmm.Math: Lean's own axioms (propext, Quot.sound), no sorry.
+-- LeanAmm.Verify: those, Classical.choice, and lean-svm's specification of its 128-bit multiply-and-
+-- divide, whose bit-level lemmas lean-svm proved with bv_decide (a SAT solver whose certificates Lean
+-- checks by running compiled code: the `_native.bv_decide.ax_*` entries). No sorry anywhere.
 #print axioms LeanAmm.Math.swap_keeps_k
 #print axioms LeanAmm.Math.swap_never_drains
 #print axioms LeanAmm.Math.deposit_pays_for_shares
@@ -9,3 +13,7 @@ import LeanAmm.Math
 #print axioms LeanAmm.Math.payout_at_most_worth
 #print axioms LeanAmm.Math.payout_within_reserve
 #print axioms LeanAmm.Math.withdrawal_keeps_share_value
+-- The program's own arithmetic (LeanAmm.Verify), as lean-svm runs it
+#print axioms LeanAmm.Verify.swapStep_ok
+#print axioms LeanAmm.Verify.depositStep_ok
+#print axioms LeanAmm.Verify.withdrawStep_ok

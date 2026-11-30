@@ -46,18 +46,35 @@ associated token accounts; the LP mint is an SPL Token mint whose only minter is
 
 ## What is proven
 
-[`LeanAmm/Math.lean`](LeanAmm/Math.lean): the formulas the program computes (in 64 bits, with 128-bit
-products, refusing anything that does not fit), and nine theorems about them, checked by Lean's kernel:
+Two layers, both checked by Lean's kernel, with no `sorry`.
 
-- `swap_keeps_k`, `swap_never_drains`: a swap never lowers x · y, and never empties a reserve.
-- `deposit_pays_for_shares`, `deposit_keeps_share_value`: a deposit pays at least what its shares are
-  worth, so what each share is worth does not fall.
-- `deposit_within_max`, `deposit_within_max_b`: and never takes more than the depositor allowed.
-- `payout_at_most_worth`, `payout_within_reserve`, `withdrawal_keeps_share_value`: a withdrawal is paid
-  no more than its shares are worth and no more than the pool holds, so the shares left lose nothing.
+**The program's own arithmetic** ([`LeanAmm/Verify.lean`](LeanAmm/Verify.lean)). Every amount the program
+moves and every count it writes comes from one of three functions in the program: `swapStep`,
+`depositStep`, `withdrawStep`. The theorems are about those functions themselves, as lean-svm runs them
+(its `SolanaM` monad over its machine state), using lean-svm's proven specification of its 128-bit
+multiply-and-divide. Whenever one succeeds:
 
-`make proofs` prints what each rests on: `propext` and `Quot.sound` at most, no `sorry`, no axiom of ours.
-What is proven is the arithmetic; that the program uses exactly these formulas is checked by the tests.
+- `swapStep_ok`: it pays exactly `Math.swapOut` of its inputs; the reserves it returns, which the swap
+  writes, have a product no lower than before; the reserve paid from is not empty; and it pays at least the
+  minimum asked.
+- `depositStep_ok`: the shares are exactly `Math.sharesFor`, each side's payment exactly `Math.cost`
+  (rounded up), never above the maximum given; and the reserves and share count it returns leave what each
+  share is worth, in either token, no lower.
+- `withdrawStep_ok`: each payout is exactly `Math.payout` (rounded down), no more than the reserve; neither
+  reserve is left empty, the 1,000 locked shares stay, and what each remaining share is worth is no lower.
+
+**The formulas** ([`LeanAmm/Math.lean`](LeanAmm/Math.lean)): nine theorems that the steps above rest on,
+from `swap_keeps_k` to `withdrawal_keeps_share_value`.
+
+`make proofs` prints what each theorem rests on. The formulas rest on Lean's own axioms (`propext`,
+`Quot.sound`) alone. The program-level theorems also rest on `Classical.choice` and on lean-svm's
+multiply-and-divide lemmas, some of which lean-svm proved with `bv_decide`: a SAT solver whose certificates
+Lean checks by running compiled code rather than in the kernel alone (21 to 23 bit-level facts about 64-bit
+words, listed as `_native.bv_decide.ax_*`).
+
+**Not proven, and tested instead:** the account checks (which accounts an instruction accepts), the token
+transfers (the SPL Token and Token-2022 programs are trusted), and the compilation to sBPF (lean-svm
+validates its own translation). The tests below cover them, attacks included. None of this is an audit.
 
 ## Tests
 
@@ -96,16 +113,34 @@ deploys (about 0.14 SOL of rent), and points the page at it. The wallet that dep
 authority; `solana program set-upgrade-authority <PROGRAM> --final` makes the program immutable.
 
 The build is reproducible: `make` from this commit gives `build/lean_amm.so` with SHA-256
-`4a71e0ea56f1fd9c883013f16a6c7171f0a13e8ed3bc5a8d8861f175fae69017`. To check a deployed program,
-`solana program dump <PROGRAM> deployed.so && sha256sum deployed.so`.
+`8e54867311af9d39c2320516168743f976d965e6da00e604fca5ed9275566019` (19,256 bytes). To check a deployed
+program, dump it and hash as many bytes as the build has (a program's account can be larger than its code,
+and is padded with zeros): `solana program dump <PROGRAM> deployed.so && head -c 19256 deployed.so | sha256sum`.
+
+Upgrading to a larger build: the runtime extends a program's account only by 10,240 bytes or more at a
+time, which `solana program deploy` does not do by itself, so extend first:
+`solana program extend <PROGRAM> 10240`, then `solana program deploy build/lean_amm.so --program-id <PROGRAM>`.
 
 ## The market page
 
 [`web/`](web/) is a static page (no server): it lists every pool of the program from an RPC node, quotes
 with the program's own formulas ([`web/src/amm.js`](web/src/amm.js)), and hands each transaction to the
-user's wallet (any Wallet Standard wallet: Phantom, Solflare, Backpack, ...). Swap, provide and withdraw
-liquidity, open a pool. SOL is wrapped and unwrapped for you. Names from token metadata, which anyone can
-set, are shown with the first characters of their mint. Settings: RPC endpoint, slippage, priority fee.
+user's wallet (any Wallet Standard wallet: Phantom, Solflare, Backpack, ...).
+
+- **Swap** by token, not by pool: pick what you pay and what you receive, and the page routes through the
+  pool of that pair that pays the most, showing it, the price impact and the dollar values.
+- **The token picker** ([`web/src/picker.js`](web/src/picker.js)) searches Jupiter's token list by name,
+  symbol or mint address, lists your own tokens with their value, and marks what Jupiter has not verified,
+  Token-2022 tokens and freezable ones. Every token shows the start of its mint, so that one of the many
+  fake "USDC"s cannot pass for the real one; a short list of mints (SOL, USDC, USDT, LEAN, ...) goes by name.
+- **Opening a pool**: two token buttons, the four fees, and the first deposit, checked before anything is
+  sent: a token the program would refuse (a transfer fee, a hook, a permanent delegate, ...) is named with
+  the reason; a pool of the pair that already exists is offered instead; and the opening price is compared
+  with the market's, with a warning past 2% and a button that sets the second amount to the market price,
+  since a pool opened off the market price is traded back to it at its depositor's expense. Two
+  transactions, shown as two steps; if the second is not signed, it can be made later.
+- **Provide and withdraw** liquidity; SOL is wrapped and unwrapped for you. Settings: RPC endpoint,
+  slippage, priority fee.
 
 `web/config.js` holds the program's address and the RPC the page reads from. Mainnet's public RPC refuses
 browsers, so by default the page goes through [`web/api/rpc.js`](web/api/rpc.js), a serverless function
