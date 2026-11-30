@@ -2,6 +2,7 @@
 # make test     run it in LiteSVM (Agave's runtime) against every check in tests/
 # make proofs   what each theorem of LeanAmm.Math rests on
 # make web      the market page's bundle, web/app.js
+# make onchain PROGRAM=<address> [URL=…]   is that program this build, the one the proofs are about?
 LAKE ?= lake
 
 build/lean_amm.so: LeanAmm.lean LeanAmm/*.lean lakefile.toml lean-toolchain
@@ -16,7 +17,11 @@ test: build/lean_amm.so
 proofs:
 	$(LAKE) env lean scripts/Axioms.lean
 
+onchain: build/lean_amm.so
+	$(LAKE) build
+	scripts/onchain.sh $(PROGRAM) $(or $(URL),mainnet-beta)
+
 web:
 	cd web && npm ci && npm run build
 
-.PHONY: test proofs web
+.PHONY: test proofs onchain web

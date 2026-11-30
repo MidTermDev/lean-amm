@@ -114,8 +114,9 @@ authority; `solana program set-upgrade-authority <PROGRAM> --final` makes the pr
 
 The build is reproducible: `make` from this commit gives `build/lean_amm.so` with SHA-256
 `8e54867311af9d39c2320516168743f976d965e6da00e604fca5ed9275566019` (19,256 bytes). To check a deployed
-program, dump it and hash as many bytes as the build has (a program's account can be larger than its code,
-and is padded with zeros): `solana program dump <PROGRAM> deployed.so && head -c 19256 deployed.so | sha256sum`.
+program, `make onchain PROGRAM=<address>`: it builds from this commit (which checks every proof), dumps
+what runs at that address, and compares the two byte for byte (a program's account can be larger than its
+code; the rest must be zeros).
 
 Upgrading to a larger build: the runtime extends a program's account only by 10,240 bytes or more at a
 time, which `solana program deploy` does not do by itself, so extend first:
