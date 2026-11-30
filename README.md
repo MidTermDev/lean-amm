@@ -118,6 +118,18 @@ program, `make onchain PROGRAM=<address>`: it builds from this commit (which che
 what runs at that address, and compares the two byte for byte (a program's account can be larger than its
 code; the rest must be zeros).
 
+The same check is published the way Solana explorers read it: [solana-verify](https://github.com/Ellipsis-Labs/solana-verifiable-build),
+behind the "verified" mark on Solscan and the Solana Explorer, builds a program from its repository in a
+Docker image and compares it with the chain. It builds through `cargo build-sbf`, so `verify/` gives it a
+name for the program and an image in which that command is `make`, with Lean's official toolchain
+(`verify/Dockerfile`, published by `.github/workflows/verify-image.yml`):
+
+```sh
+solana-verify verify-from-repo --program-id <PROGRAM> https://github.com/MidTermDev/lean-amm \
+  --library-name lean_amm --workspace-path verify \
+  --base-image ghcr.io/midtermdev/lean-amm-verify@sha256:9f5e73defc1187e2011d9f3e7b3509da2db9f3b9bd38f30c199391896c1d6d19
+```
+
 Upgrading to a larger build: the runtime extends a program's account only by 10,240 bytes or more at a
 time, which `solana program deploy` does not do by itself, so extend first:
 `solana program extend <PROGRAM> 10240`, then `solana program deploy build/lean_amm.so --program-id <PROGRAM>`.
