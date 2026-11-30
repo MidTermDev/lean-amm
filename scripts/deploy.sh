@@ -18,6 +18,7 @@ case "$($SOLANA --version)" in
   *) echo "the Solana CLI must be 4.x or later (SOLANA=/path/to/solana): $($SOLANA --version)"; exit 1 ;;
 esac
 [ -f build/lean_amm.so ] || { echo "build/lean_amm.so is missing: run make first"; exit 1; }
+[ -f "$WALLET" ] || { echo "no wallet keypair at $WALLET: set WALLET to the file of the wallet that pays"; exit 1; }
 mkdir -p keys
 [ -f keys/program.json ] || ${SOLANA}-keygen new --no-bip39-passphrase --silent -o keys/program.json 2>/dev/null || solana-keygen new --no-bip39-passphrase --silent -o keys/program.json
 PROGRAM=$(solana-keygen pubkey keys/program.json)
