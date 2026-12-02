@@ -175,6 +175,9 @@ async function loadStakePool() {
   const reserve = await connection.getAccountInfo(stakePool.reserve);
   reserveFree = reserve ? BigInt(reserve.lamports) - 2_282_880n : 0n;
   if (reserveFree < 0n) reserveFree = 0n;
+  // lSOL's dollar price, until Jupiter lists one: SOL's, at the pool's rate
+  const solUsd = tokens.info(SOL).usd, l = tokens.info(LSOL);
+  if (solUsd && LSOL && !(l.usd > 0)) tokens.remember({ ...l, mint: LSOL, symbol: "lSOL", name: "Lean Staked SOL", icon: l.icon || "https://amm.leanclient.app/lsol.png", decimals: 9, verified: true, trusted: true, tokenProgram: amm.TOKEN.toBase58(), usd: solUsd * sp.rate(stakePool) });
 }
 
 async function refreshBalances() {
