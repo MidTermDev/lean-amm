@@ -96,7 +96,11 @@ impl Chain {
     /// length of its TLV entry) set up before it is initialised.
     fn mint_with(&mut self, prog: Address, decimals: u8, authority: &Address, freeze: Option<&Address>,
                  extensions: &[(Vec<u8>, usize)]) -> Address {
-        let mint = Address::new_unique();
+        self.mint_at(Address::new_unique(), prog, decimals, authority, freeze, extensions)
+    }
+
+    fn mint_at(&mut self, mint: Address, prog: Address, decimals: u8, authority: &Address, freeze: Option<&Address>,
+               extensions: &[(Vec<u8>, usize)]) -> Address {
         let len = if extensions.is_empty() { 82 } else { 166 + extensions.iter().map(|e| 4 + e.1).sum::<usize>() };
         self.svm.set_account(mint, Account { lamports: 1_000_000_000, data: vec![0; len], owner: prog, ..Default::default() }).unwrap();
         let mut ixs = vec![];
@@ -485,6 +489,46 @@ fn attacks(r: &mut Report, so: &[u8]) {
             r.refused(&format!("a Token-2022 mint with {what}"), res);
         }
     }
+
+    // a mint with a close authority, closed after the pool opens and made again with a permanent
+    // delegate (or other decimals) at the same address: the first deposit is refused
+    let mut close_ix = vec![25u8, 1];
+    close_ix.extend_from_slice(auth_.as_ref());
+    for (what, extensions, decimals) in [
+        ("a permanent delegate", vec![(close_ix.clone(), 32), ({ let mut d = vec![35u8]; d.extend_from_slice(thief.pubkey().as_ref()); d }, 32)], 6),
+        ("other decimals", vec![], 9),
+    ] {
+        let closable = c.mint_with(TOKEN_2022, 6, &auth_, None, &[(close_ix.clone(), 32)]);
+        let (p3, k3) = prepare(&mut c, TOKEN_2022, TOKEN, 30, Some(closable), None);
+        open(&mut c, &p3, &k3).expect("open");
+        let bob = user(&mut c, &p3, 0, 1_000_000);
+        let payer = c.payer.pubkey();
+        let close = Instruction { program_id: TOKEN_2022, data: vec![9],
+            accounts: vec![AccountMeta::new(closable, false), AccountMeta::new(payer, false), AccountMeta::new_readonly(payer, true)] };
+        c.send(&[close], &[]).expect("the mint closes");
+        let len = if extensions.is_empty() { 82 } else { 166 + extensions.iter().map(|e| 4 + e.1).sum::<usize>() };
+        c.svm.set_account(closable, Account { lamports: 1_000_000_000, data: vec![0; len], owner: TOKEN_2022, ..Default::default() }).unwrap();
+        c.mint_at(closable, TOKEN_2022, decimals, &auth_, None, &extensions);
+        c.fund(TOKEN_2022, &closable, &bob.a, 1_000_000);
+        r.refused(&format!("a first deposit of a mint closed and made again with {what}"),
+            c.send(&[liquidity_ix(&c, &p3, &bob, 1, 1_000_000, 1_000_000, 0)], &[&bob.key]));
+    }
+    // a first deposit made before the opener's, at a false price: the opener's, asking for the shares a
+    // first deposit of theirs gets (less 0.5%, the page's slippage), is refused rather than bought in
+    let (p5, k5) = prepare(&mut c, TOKEN, TOKEN, 30, None, None);
+    open(&mut c, &p5, &k5).expect("open");
+    let (x, y) = (1_000_000_000, 1_000_000_000);
+    let front = user(&mut c, &p5, 1_000_000, 100_000_000);
+    c.send(&[liquidity_ix(&c, &p5, &front, 1, 1_000_000, 100_000_000, 0)], &[&front.key]).expect("the front-runner deposits");
+    let opener = user(&mut c, &p5, x, y);
+    let min = (first_shares(x, y) - LOCKED) * 9950 / 10000;
+    r.refused("an opener's first deposit, after another at a false price", c.send(&[liquidity_ix(&c, &p5, &opener, 1, x, y, min)], &[&opener.key]));
+    let closable = c.mint_with(TOKEN_2022, 6, &auth_, None, &[(close_ix, 32)]);
+    let (p4, k4) = prepare(&mut c, TOKEN_2022, TOKEN, 30, Some(closable), None);
+    open(&mut c, &p4, &k4).expect("open");
+    let bob = user(&mut c, &p4, 1_000_000, 1_000_000);
+    let res = c.send(&[liquidity_ix(&c, &p4, &bob, 1, 1_000_000, 1_000_000, 0)], &[&bob.key]);
+    r.check("a first deposit of a mint with a close authority, left as it was, is taken", res.is_ok(), format!("{res:?}"));
 }
 
 /// Many users, many random swaps, deposits and withdrawals: after each, the vaults hold exactly what

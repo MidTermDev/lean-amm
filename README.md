@@ -25,7 +25,7 @@ Yakovenko) and adds what an AMM that holds funds needs:
 |---|---|---|
 | Shares | one counter in the pool: **any signer could withdraw the whole pool** | an LP token, minted to depositors and burnt by its holder on withdrawal |
 | Vaults | any accounts named at opening | token accounts of the pool's authority, which the program proves is its own by signing for it; empty, no delegate, no close authority |
-| Token-2022 | any mint | mints with a transfer fee, transfer hook, permanent delegate, default-frozen accounts, pausing or any unknown extension refused: they would let the vault drift from what the pool counts |
+| Token-2022 | any mint | mints with a transfer fee, transfer hook, permanent delegate, default-frozen accounts, pausing or any unknown extension refused: they would let the vault drift from what the pool counts; checked again at the first deposit, since a mint with a close authority could be closed and made again while the vaults are empty |
 | Accounts | read in place | every account must be a full, distinct one (only token programs may repeat), and the pool's own: its mints, vaults, LP mint and authority as recorded |
 | Deposits | exact amounts, the excess lost to the pool | as many shares as the scarcer side pays for; the depositor pays their worth, rounded up |
 | First deposit | √(a·b) in 64 bits (overflows) | √(a·b) without overflow; 1,000 shares stay with the pool for ever |
@@ -80,7 +80,7 @@ validates its own translation). The tests below cover them, attacks included. No
 
 `make test` runs `build/lean_amm.so` in [LiteSVM](https://github.com/LiteSVM/litesvm) (Agave's runtime,
 with mainnet's features, so p-token as SPL Token, and the real Token-2022 and associated token account
-programs): 56 checks.
+programs): 60 checks.
 
 - The life of a pool for SPL Token, Token-2022 and mixed pairs: opening, the first deposit, a deposit
   that offers more of one side than the price asks, swaps both ways (each output compared with the formula
@@ -90,7 +90,9 @@ programs): 56 checks.
   10%, a pool of a token with itself, an opening without the pool's signature, a second opening, a swap
   paying from an account that is not the vault, a vault named twice, a fake token program, a pool never
   opened, withdrawing shares one does not hold, slippage below the minimum, Token-2022 mints with a transfer
-  fee or a permanent delegate (and one with a metadata pointer taken).
+  fee or a permanent delegate (and one with a metadata pointer taken), a first deposit of a mint closed and
+  made again (with a permanent delegate, or other decimals) after the pool opened, and an opener's first
+  deposit, guarded as the page guards it, after someone else's at a false price.
 - 2,000 random swaps, deposits and withdrawals by four users: after each, the vaults hold exactly what the
   pool counts, the LP supply is the shares less those locked, and k has not fallen through a swap.
 
@@ -113,7 +115,7 @@ deploys (about 0.14 SOL of rent), and points the page at it. The wallet that dep
 authority; `solana program set-upgrade-authority <PROGRAM> --final` makes the program immutable.
 
 The build is reproducible: `make` from this commit gives `build/lean_amm.so` with SHA-256
-`8e54867311af9d39c2320516168743f976d965e6da00e604fca5ed9275566019` (19,256 bytes). To check a deployed
+`ca94dc0ff035bd6f987c7cc7c7e279d08c4cf402e8448e0ff82909cd79bf0027` (19,408 bytes). To check a deployed
 program, `make onchain PROGRAM=<address>`: it builds from this commit (which checks every proof), dumps
 what runs at that address, and compares the two byte for byte (a program's account can be larger than its
 code; the rest must be zeros).

@@ -103,7 +103,7 @@ abbrev locked : UInt64 := 1000
   return a2
 
 /-- Is a Token-2022 extension of a mint one the pool can live with? Mint close authority (3, the mint
-cannot close while the vault holds any), confidential transfers (4), interest-bearing and scaled
+cannot close while the vault holds any; the first deposit checks the mints again, for before that), confidential transfers (4), interest-bearing and scaled
 display amounts (10, 25), and metadata, groups and their pointers (18 to 23). -/
 @[inline] def harmless (t : UInt16) : Bool :=
   t == 3 || t == 4 || t == 10 || t == 25 || (t >= 18 && t <= 23)
@@ -351,6 +351,9 @@ structure Liquidity where
   let decA ← loadU8 d offDecA
   let decB ← loadU8 d offDecB
   if supply == 0 then
+    -- the mints again: with the vaults still empty, one with a close authority could have been closed
+    -- and made again, with other extensions, since the pool opened (never after: no reserve empties)
+    SolanaM.require ((← checkMint l.mintA l.progA) == decA && (← checkMint l.mintB l.progB) == decB) Err.invalidAccountData
     -- the first deposit sets the price; 1,000 of its shares stay with the pool
     let shares := firstShares maxA maxB
     SolanaM.require (shares > locked) Err.invalidArgument
