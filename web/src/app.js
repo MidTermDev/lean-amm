@@ -77,7 +77,7 @@ function showWallets() {
   for (const w of ws) {
     const b = document.createElement("button");
     b.className = "w";
-    b.innerHTML = `<img alt="" src="${w.icon}"><span></span>`;
+    b.innerHTML = `<img alt="" src="${esc(w.icon)}"><span></span>`;
     b.querySelector("span").textContent = w.name;
     b.onclick = async () => {
       try {
@@ -122,6 +122,11 @@ let balances = { sol: 0n, tokens: new Map() }; // token account address → amou
 const sel = { from: SOL, to: null, liq: 0, tab: "dep" };
 const open = { a: SOL, b: null, fee: 30, infoA: null, infoB: null, opened: null };
 
+/** What a pool holds of tokens Jupiter has verified, in dollars: anyone can open a pool of a token of
+ * their own, as deep in it as they like, but not of a verified one without paying for it. */
+const worth = (p) => [[p.mintA, p.resA, p.decA], [p.mintB, p.resB, p.decB]]
+  .reduce((v, [m, r, d]) => { const t = tokens.info(m); return v + (t.verified && t.usd ? (Number(r) / 10 ** d) * t.usd : 0); }, 0);
+const verified = (p) => tokens.info(p.mintA).verified && tokens.info(p.mintB).verified;
 const deep = (p) => p.resA >= 10n ** BigInt(Math.max(0, p.decA - 4)) && p.resB >= 10n ** BigInt(Math.max(0, p.decB - 4));
 
 async function loadPools() {
@@ -131,12 +136,15 @@ async function loadPools() {
     const mints = found.flatMap((p) => [p.mintA, p.mintB]);
     const infos = [];
     for (let i = 0; i < mints.length; i += 100) infos.push(...(await connection.getMultipleAccountsInfo(mints.slice(i, i + 100))));
-    pools = found.map((p, k) => ({ ...p, progA: infos[2 * k]?.owner || amm.TOKEN, progB: infos[2 * k + 1]?.owner || amm.TOKEN }))
-      .sort((x, y) => Number(deep(y)) - Number(deep(x)) || (y.shares > x.shares ? 1 : y.shares < x.shares ? -1 : 0));
     await tokens.lookup(mints);
     await tokens.prices([...new Set(mints.map(key)), open.a, open.b].filter(Boolean));
-    // a first pair to show: the deepest pool's
-    if (!sel.to && pools.length) { sel.from = key(pools[0].mintA); sel.to = key(pools[0].mintB); }
+    const chosen = pools[sel.liq]?.address.toBase58();
+    pools = found.map((p, k) => ({ ...p, progA: infos[2 * k]?.owner || amm.TOKEN, progB: infos[2 * k + 1]?.owner || amm.TOKEN }))
+      .sort((x, y) => worth(y) - worth(x));
+    sel.liq = Math.max(0, pools.findIndex((p) => p.address.toBase58() === chosen));
+    // a first pair to show: the pool of two verified tokens that holds the most
+    const first = pools.find(verified);
+    if (!sel.to && first) { sel.from = key(first.mintA); sel.to = key(first.mintB); }
     $("poolsSub").textContent = `${pools.length} pool${pools.length === 1 ? "" : "s"} of the program, read from the chain.`;
     $("h-pools").textContent = pools.length.toLocaleString("en-US");
     status("live", "live");
@@ -232,11 +240,11 @@ function renderSwap() {
     const cp = chosen.p;
     const [ri, ro] = chosen.aToB ? [cp.resA, cp.resB] : [cp.resB, cp.resA];
     const spot = ratio(ro, decOut, ri, decIn);
-    facts += fact("Price", `1 ${sym(sel.from)} = ${num(spot)} ${sym(sel.to)}`);
+    facts += fact("Price", `1 ${esc(sym(sel.from))} = ${num(spot)} ${esc(sym(sel.to))}`);
     if (amount && out) {
       const impact = Math.max(0, 1 - ratio(out, decOut, amount, decIn) / (spot * (1 - cp.fee / 10000)));
       facts += fact("Price impact", `${(impact * 100).toFixed(2)}%`, impact > 0.05);
-      facts += fact("Pool fee, to liquidity providers", `${fmt((amount * BigInt(cp.fee)) / 10000n, decIn)} ${sym(sel.from)}`);
+      facts += fact("Pool fee, to liquidity providers", `${fmt((amount * BigInt(cp.fee)) / 10000n, decIn)} ${esc(sym(sel.from))}`);
     }
     facts += fact("Platform fee", "0");
     $("swapRoute").innerHTML = `Through the <b>${esc(sym(cp.mintA))} / ${esc(sym(cp.mintB))} ${cp.fee / 100}%</b> pool <a href="${explorer("account", cp.address.toBase58())}" target="_blank" rel="noopener">${tokens.short(cp.address)}</a>${rr.count > 1 ? `, the best of ${rr.count} for this pair` : ""}`;
@@ -485,7 +493,9 @@ $("openGo").onclick = async () => {
     if (!ok) return;
     toast("The pool is open. Now its first deposit, which sets its price.");
   }
-  const done = await run($("openGo"), "First deposit", () => amm.depositTx(program, open.opened, user, x, y, 0n, settings.prio));
+  // at least the shares a first deposit gets: if someone else deposited first, at another price, this
+  // one is refused rather than bought in at their price
+  const done = await run($("openGo"), "First deposit", () => amm.depositTx(program, open.opened, user, x, y, amm.atLeast(amm.firstShares(x, y) - amm.LOCKED, settings.slip), settings.prio));
   if (done) {
     open.opened = null;
     $("openAmtA").value = $("openAmtB").value = "";

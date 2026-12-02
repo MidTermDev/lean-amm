@@ -41,7 +41,7 @@ for (const label of ["two tokens", "SOL and a token"]) {
   await send(opened);
   let p = await pool(opened.pool.address);
   check(`${label}: a pool opens and is listed`, !!p && p.fee === 30 && p.shares === 0n);
-  await send(amm.depositTx(program, p, user.publicKey, 2_000_000_000n, 3_000_000_000_000n, 0n));
+  await send(amm.depositTx(program, p, user.publicKey, 2_000_000_000n, 3_000_000_000_000n, amm.firstShares(2_000_000_000n, 3_000_000_000_000n) - amm.LOCKED));
   p = await pool(p.address);
   const first = amm.firstShares(2_000_000_000n, 3_000_000_000_000n);
   check(`${label}: the first deposit`, p.shares === first && p.resA === 2_000_000_000n, `${first - amm.LOCKED} shares`);
