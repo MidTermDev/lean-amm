@@ -517,7 +517,7 @@ function renderOpen() {
   if (!user) go.disabled = false;
 }
 
-function render() { renderSwap(); renderPools(); renderManage(); renderOpen(); renderLaunch(); renderStake(); }
+function render() { renderSwap(); renderPools(); renderManage(); renderOpen(); renderLaunch(); renderStake(); renderFeed(); }
 
 // ------------------------------------------------------------------ views (#swap, #pools, #create)
 
@@ -812,6 +812,46 @@ $("stGo").onclick = () => {
     return r.kind === "reserve" ? sp.unstakeTx(stakePool, user, amount, settings.prio) : amm.swapTx(program, r.p, user, r.aToB, amount, amm.atLeast(r.out, settings.slip), settings.prio);
   }, () => { $("stIn").value = ""; });
 };
+
+
+// ------------------------------------------------------------------ the launch feed
+
+const feed = { sort: "new" };
+const ago = (t) => { if (!t) return ""; const s = Math.max(0, Date.now() / 1000 - t); return s < 60 ? "just now" : s < 3600 ? `${Math.floor(s / 60)}m ago` : s < 86400 ? `${Math.floor(s / 3600)}h ago` : `${Math.floor(s / 86400)}d ago`; };
+function launchCard(p) {
+  const t = tokens.info(p.mintA), c = curveState(p) || {};
+  const mcap = p.mcap ?? c.mcap, progress = p.progress ?? c.progress ?? 0;
+  const img = t.icon ? `<img alt="" src="${esc(t.icon)}" loading="lazy" referrerpolicy="no-referrer">` : `<span class="ph">${esc((t.symbol || "?").slice(0, 1))}</span>`;
+  return `<button type="button" class="lcard" data-trade="${esc(key(p.mintA))}">
+    <div class="top">${img}<span class="nm"><b>${esc(t.symbol || tokens.short(p.mintA))}</b><small>${esc(t.name || "")}</small></span></div>
+    <div class="row3"><span>market cap</span><b>${mcap ? dollars(mcap) : "–"}</b></div>
+    <div class="prog"><span style="width:${Math.min(100, progress * 100).toFixed(1)}%"></span></div>
+    <div class="row3"><span>${progress >= 1 ? '<span class="badge-l done" style="margin:0">bonded</span>' : `${(Math.min(1, progress) * 100).toFixed(1)}% to bonded`}</span><span>${p.trades != null ? `${p.trades} trades · ` : ""}${ago(p.created)}</span></div>
+  </button>`;
+}
+function renderFeed() {
+  const curves = pools.filter((p) => amm.isCurve(p) && key(p.mintB) === LSOL);
+  const byNew = [...curves].sort((a, b) => (b.created || 0) - (a.created || 0));
+  const byTop = [...curves].sort((a, b) => (b.mcap || 0) - (a.mcap || 0));
+  $("lfNew").setAttribute("aria-pressed", feed.sort === "new"); $("lfTop").setAttribute("aria-pressed", feed.sort === "top");
+  const list = feed.sort === "new" ? byNew : byTop;
+  $("launchFeed").innerHTML = list.length ? list.map(launchCard).join("") : `<div class="empty-state">${loadedOnce ? "No launches yet: be the first, below." : "Loading launches…"}</div>`;
+  $("swapStrip").hidden = !byTop.length;
+  $("stripFeed").innerHTML = byTop.slice(0, 4).map(launchCard).join("");
+  for (const root of [$("launchFeed"), $("stripFeed")]) for (const img of root.querySelectorAll(".top img")) img.onerror = () => { img.outerHTML = `<span class="ph">?</span>`; };
+}
+for (const id of ["launchFeed", "stripFeed"]) $(id).onclick = (e) => {
+  const b = e.target.closest("[data-trade]"); if (!b) return;
+  sel.from = SOL; sel.to = b.dataset.trade; $("swapIn").value = "";
+  history.replaceState(null, "", `?t=${b.dataset.trade}#swap`); location.hash = "#swap"; renderSwap(); scrollTo({ top: 0 });
+};
+$("lfNew").onclick = () => { feed.sort = "new"; renderFeed(); };
+$("lfTop").onclick = () => { feed.sort = "top"; renderFeed(); };
+// a shared link to a token: ?t=<mint> opens the swap from SOL to it
+{
+  const t = new URLSearchParams(location.search).get("t");
+  if (t && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(t)) { sel.from = SOL; sel.to = t; loadedOnce = true; tokens.lookup([t]).then(renderSwap).catch(() => {}); }
+}
 
 // ------------------------------------------------------------------ launches
 

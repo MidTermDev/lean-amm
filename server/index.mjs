@@ -185,6 +185,36 @@ function parsePool(address, b) {
   };
 }
 
+
+const LSOL_MINT = process.env.LSOL_MINT || "LSoLDHpfdqaM4DSe76EX5Yj72ZT14UgLQFb7964QCib";
+const LSOL_POOL_ADDR = process.env.LSOL_POOL || "FCYwiSDonugcEKUpMvAAuMiGhDErxG2kkLPMCkSFAYAM";
+async function lsolPrice(solUsd) {
+  if (!solUsd) return null;
+  try {
+    const j = JSON.parse((await upstream("getAccountInfo", [LSOL_POOL_ADDR, { encoding: "base64", dataSlice: { offset: 258, length: 16 } }])).body.toString());
+    const b = Buffer.from(j.result.value.data[0], "base64");
+    const total = Number(b.readBigUInt64LE(0)), supply = Number(b.readBigUInt64LE(8));
+    return solUsd * (supply ? total / supply : 1);
+  } catch { return solUsd; }
+}
+/** When a pool was opened: its oldest transaction's time (kept, it never changes). */
+const opened = new Map();
+async function openedAt(pool) {
+  if (opened.has(pool)) return opened.get(pool);
+  let before, t = null;
+  try {
+    for (let page = 0; page < 20; page++) {
+      const j = JSON.parse((await upstream("getSignaturesForAddress", [pool, { limit: 1000, ...(before ? { before } : {}) }])).body.toString());
+      const sigs = j.result || [];
+      if (!sigs.length) break;
+      t = sigs[sigs.length - 1].blockTime ?? t;
+      if (sigs.length < 1000) break;
+      before = sigs[sigs.length - 1].signature;
+    }
+  } catch {}
+  if (t) opened.set(pool, t);
+  return t;
+}
 async function loadPools() {
   const r = await upstream("getProgramAccounts", [PROGRAM, { encoding: "base64", filters: [{ dataSize: POOL_SIZE }, { memcmp: { offset: 0, bytes: "DkvLjahoKdr" } }] }]);
   const j = JSON.parse(r.body.toString());
@@ -198,12 +228,30 @@ async function loadPools() {
     const m = JSON.parse((await upstream("getMultipleAccounts", [part, { encoding: "base64", dataSlice: { offset: 0, length: 0 } }])).body.toString());
     (m.result?.value || []).forEach((acc, k) => { owners[part[k]] = acc?.owner || TOKEN; });
   }
-  const info = await tokenInfo(mints);
+  const info = await tokenInfo([...mints, SOL]);
+  // lSOL, until Jupiter prices it: SOL's price at the stake pool's rate (total lamports over supply)
+  const lsolUsd = await lsolPrice(info[SOL]?.usd);
+  if (lsolUsd) info[LSOL_MINT] = { ...(info[LSOL_MINT] || { mint: LSOL_MINT, symbol: "lSOL", name: "Lean Staked SOL", icon: "https://amm.leanclient.app/lsol.png", decimals: 9, tokenProgram: TOKEN }), usd: lsolUsd, verified: true, trusted: true };
   const usd = (mint, units, dec) => { const t = info[mint]; return t?.verified && t.usd ? (Number(units) / 10 ** dec) * t.usd : 0; };
-  const out = list.map((p) => ({
-    ...p, progA: owners[p.mintA] || TOKEN, progB: owners[p.mintB] || TOKEN,
-    tvl: usd(p.mintA, p.resA, p.decA) + usd(p.mintB, p.resB, p.decB),
-  })).sort((a, b) => b.tvl - a.tvl);
+  const now = Math.floor(Date.now() / 1000);
+  const out = [];
+  for (const p0 of list) {
+    const p = { ...p0, progA: owners[p0.mintA] || TOKEN, progB: owners[p0.mintB] || TOKEN, tvl: usd(p0.mintA, p0.resA, p0.decA) + usd(p0.mintB, p0.resB, p0.decB) };
+    if (BigInt(p.virtB) > 0n) {
+      // a launch: market cap (the curve's price times the supply it began with: (real + virtual)² / virtual
+      // in B), progress to bonded (7 × the first price: (√7 − 1) × virtual of real B in), when it opened
+      const eb = Number(p.resB) + Number(p.virtB), bUsd = info[p.mintB]?.usd;
+      p.mcap = bUsd ? (eb * eb / Number(p.virtB) / 10 ** p.decB) * bUsd : null;
+      p.progress = Number(p.resB) / ((Math.sqrt(7) - 1) * Number(p.virtB));
+      p.created = await openedAt(p.address);
+      const trades = [...swaps.values()].flat().filter((x) => x.pool === p.address);
+      p.trades = trades.length;
+      p.trades24h = trades.filter((x) => x.t >= now - 86400).length;
+      p.lastTrade = trades.reduce((m, x) => Math.max(m, x.t || 0), 0) || null;
+    }
+    out.push(p);
+  }
+  out.sort((a, b) => b.tvl - a.tvl);
   const tokens = Object.fromEntries(mints.map((m) => [m, info[m]]));
   return JSON.stringify({ program: PROGRAM, updated: Date.now(), pools: out, tokens });
 }

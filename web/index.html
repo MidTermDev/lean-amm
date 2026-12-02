@@ -212,6 +212,22 @@
   .prog { height: 6px; background: var(--paper-3); margin-top: 6px; position: relative; max-width: 180px; }
   .prog span { position: absolute; inset: 0 auto 0 0; background: var(--accent); }
   @media (max-width: 900px) { .launch { grid-template-columns: 1fr; } }
+
+  .feed-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: end; gap: 12px; margin: 0 0 14px; }
+  .feed-head h2 { font-family: var(--display); font-weight: 650; font-size: clamp(28px, 3.4vw, 38px); letter-spacing: -.03em; margin: 0; }
+  .feed { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 14px; margin-bottom: 40px; }
+  .lcard { background: var(--paper); color: var(--ink); padding: 14px; display: grid; gap: 10px; box-shadow: 6px 6px 0 var(--deep); cursor: pointer; border: 0; text-align: left; font: inherit; }
+  .lcard:hover { transform: translate(-1px,-1px); box-shadow: 7px 7px 0 var(--deep); }
+  .lcard .top { display: flex; gap: 12px; align-items: center; min-width: 0; }
+  .lcard .top img, .lcard .top .ph { width: 52px; height: 52px; border-radius: 50%; object-fit: cover; flex: none; background: var(--paper-3); display: grid; place-items: center; font-weight: 600; color: var(--ink-2); }
+  .lcard .nm { min-width: 0; display: grid; }
+  .lcard .nm b { font-weight: 650; font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .lcard .nm small { color: var(--ink-3); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .lcard .row3 { display: flex; justify-content: space-between; font-size: 13px; color: var(--ink-3); }
+  .lcard .row3 b { color: var(--ink); font-weight: 600; font-size: 15px; }
+  .lcard .prog { max-width: none; height: 8px; margin: 0; }
+  .strip { width: 100%; max-width: 980px; }
+  .strip .feed { margin-bottom: 0; }
   /* dialogs */
   dialog { border: 0; padding: 0; background: none; color: var(--ink); max-width: calc(100vw - 24px); }
   dialog::backdrop { background: rgba(2, 3, 40, .55); backdrop-filter: blur(2px); }
@@ -358,6 +374,10 @@
         <button class="go" id="swapGo" type="button">Connect a wallet</button>
         <p class="note" id="swapNote"></p>
       </div>
+      <div class="strip" id="swapStrip" hidden>
+        <div class="feed-head"><h2 style="font-size:24px">Launches</h2><a href="#launch" style="color:var(--on-2)">See all and launch yours →</a></div>
+        <div class="feed" id="stripFeed"></div>
+      </div>
       <div class="trust">
         <a id="trustVerify" href="#" target="_blank" rel="noopener"><i></i>Verified build on Solscan</a>
         <a id="trustSource" href="#" target="_blank" rel="noopener"><i></i>Source and proofs</a>
@@ -405,6 +425,9 @@
   </section>
   <!-- ======================= launch ======================= -->
   <section class="view" id="view-launch" hidden>
+    <div class="feed-head"><div><h2>Live launches</h2><p style="margin:4px 0 0;color:var(--on-2)">Every token launched here, on its curve against lSOL.</p></div>
+      <div class="seg" role="group" aria-label="Sort launches"><button type="button" id="lfNew" aria-pressed="true">Newest</button><button type="button" id="lfTop" aria-pressed="false">Top</button></div></div>
+    <div class="feed" id="launchFeed"><div class="empty-state">Loading launches…</div></div>
     <div class="launch">
       <div class="explain">
         <h2>Launch a token</h2>
