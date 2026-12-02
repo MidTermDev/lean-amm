@@ -167,6 +167,20 @@ program's pools, reading accounts, and sending transactions that call this progr
 falls back to [`web/api/rpc.js`](web/api/rpc.js), the same relay as a serverless function. `cd web && npm ci
 && npm run build` rebuilds `app.js` from `src/`. On Vercel, set the project's Root Directory to `web`.
 
+## Launches: one curve, from the first trade on
+
+`OpenCurve` (instruction 4) opens a launch: a pool of a new token (A) against a quote token (B, lSOL on
+the market page) that prices as if it held a *virtual* reserve of B besides what it really holds, and
+takes the token's whole supply from its creator into its vault in the same instruction. No one deposits
+any B to start it: at first the price is the virtual reserve over the supply. Buyers bring real B and
+take A along the constant-product curve; sellers take back real B, never more than the pool really holds
+(so the price can never fall below where it started). A curve has no liquidity to add or withdraw, ever,
+and no migration: it is the token's market for good.
+
+On the market page a launch starts at a $5,000 market cap (the virtual reserve is $5,000 of lSOL at the
+day's price) and is *bonded* at seven times that price, $35,000: by then √7 − 1 ≈ 1.65 times the virtual
+reserve has come in as real lSOL (about $8,200), and 1 − 1/√7 ≈ 62% of the supply has been sold.
+
 ## Opening a pool with a fee
 
 The market page opens pools with no swap fee. The program takes any fee from 0 to 1,000 hundredths of a

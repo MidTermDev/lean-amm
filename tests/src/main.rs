@@ -588,6 +588,65 @@ fn random_run(r: &mut Report, so: &[u8], steps: u32) {
         if broken.is_empty() { format!("{swaps} swaps, {deposits} deposits, {withdrawals} withdrawals, {refused} refused; vaults always equal to the pool's count") } else { broken });
 }
 
+
+// ---------------------------------------------------------------- launches: a curve with a virtual reserve
+
+fn open_curve_ix(c: &Chain, p: &Pool, creator: &Address, creator_a: &Address, virt_b: u64, amount_a: u64) -> Instruction {
+    let mut ix = open_ix(c, p, p.bump, p.fee as u16, &p.auth, (&p.vault_a, &p.vault_b), &p.lp_mint);
+    ix.data[0] = 4;
+    ix.accounts[4] = AccountMeta::new(p.vault_a, false); // vault A receives the supply
+    ix.data.extend_from_slice(&virt_b.to_le_bytes());
+    ix.data.extend_from_slice(&amount_a.to_le_bytes());
+    ix.accounts.push(AccountMeta::new_readonly(*creator, true));
+    ix.accounts.push(AccountMeta::new(*creator_a, false));
+    ix
+}
+
+fn curves(r: &mut Report, so: &[u8]) {
+    let mut c = Chain::new(so);
+    let (p, key) = prepare(&mut c, TOKEN, TOKEN, 0, None, None);
+    let supply: u64 = 1_000_000_000_000_000; // a billion, 6 decimals
+    let virt: u64 = 69_400_000_000; // 69.4 of B (9 decimals): $5k at $72
+    let creator = user(&mut c, &p, supply, 0);
+    let ix = open_curve_ix(&c, &p, &creator.key.pubkey(), &creator.a, virt, supply);
+    let cu = c.send(&[ix], &[&key, &creator.key]);
+    r.check("a launch opens, the whole supply in its curve", cu.is_ok() && state(&c, &p) == (supply, 0, 0) && c.u64_at(&p.key, 240) == virt && c.balance(&creator.a) == 0, format!("{cu:?}"));
+    let again = open_curve_ix(&c, &p, &creator.key.pubkey(), &creator.a, virt, supply);
+    r.refused("a launch opens once", c.send(&[again], &[&key, &creator.key]));
+
+    // a buy: B in, A out, priced on the virtual reserve
+    let buyer = user(&mut c, &p, 0, 200_000_000_000);
+    let out = swap_out(virt, supply, 1_000_000_000, 0);
+    let cu = c.send(&[swap_ix(&c, &p, &buyer, false, 1_000_000_000, out)], &[&buyer.key]);
+    r.check("a buy of 1 B pays what the curve says", cu.is_ok() && c.balance(&buyer.a) == out && state(&c, &p) == (supply - out, 1_000_000_000, 0), format!("{out} A"));
+    r.check("the vaults hold what the curve counts", consistent(&c, &p), String::new());
+
+    // selling it all back returns no more than came in
+    let back = swap_out(supply - out, virt + 1_000_000_000, out, 0);
+    let cu = c.send(&[swap_ix(&c, &p, &buyer, true, out, 0)], &[&buyer.key]);
+    let (_, rb, _) = state(&c, &p);
+    r.check("selling it back pays the curve, at most what was paid in", cu.is_ok() && back <= 1_000_000_000 && rb == 1_000_000_000 - back, format!("{back} B back"));
+
+    // tokens from outside the curve cannot drain it: it pays out only what it holds
+    let outsider = user(&mut c, &p, supply / 10, 0);
+    r.refused("a sale bigger than the B the curve holds", c.send(&[swap_ix(&c, &p, &outsider, true, supply / 10, 0)], &[&outsider.key]));
+
+    // no liquidity in or out, ever
+    let lp = user(&mut c, &p, 1_000_000, 1_000_000_000);
+    r.refused("a deposit into a curve", c.send(&[liquidity_ix(&c, &p, &lp, 1, 1_000_000, 1_000_000_000, 0)], &[&lp.key]));
+    r.refused("a withdrawal from a curve", c.send(&[liquidity_ix(&c, &p, &lp, 3, 1, 0, 0)], &[&lp.key]));
+
+    // up to 7 times the first price (a $5k start, $35k bonded): (√7 − 1) times the virtual reserve in, 1 − 1/√7 of the supply sold
+    let need = ((7f64.sqrt() - 1.0) * virt as f64) as u64 - rb;
+    let whale = user(&mut c, &p, 0, need + 1);
+    let cu = c.send(&[swap_ix(&c, &p, &whale, false, need, 0)], &[&whale.key]);
+    let (ra, rb2, _) = state(&c, &p);
+    let sold = 1.0 - ra as f64 / supply as f64;
+    let price = (rb2 + virt) as f64 / ra as f64 / ((virt as f64) / supply as f64);
+    r.check("bonded: 7 times the first price with 62% of the supply sold", cu.is_ok() && (price - 7.0).abs() < 0.01 && (sold - 0.622).abs() < 0.002, format!("price ×{price:.3}, {:.1}% sold, {:.2} B in", sold * 100.0, rb2 as f64 / 1e9));
+    r.check("and the vaults still hold what the curve counts", consistent(&c, &p), String::new());
+}
+
 fn main() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../build/lean_amm.so");
     let so = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e} (build it first: see the README)", path.display()));
@@ -602,6 +661,7 @@ fn main() {
     lifecycle(&mut r, &so, TOKEN_2022, TOKEN_2022, "Token-2022 pair");
     attacks(&mut r, &so);
     random_run(&mut r, &so, 2000);
+    curves(&mut r, &so);
     println!("\n{} passed, {} failed", r.passed, r.failed);
     std::process::exit(if r.failed == 0 { 0 } else { 1 });
 }

@@ -40,6 +40,7 @@ Pool account (256 bytes, owned by the program; created by whoever opens the pool
     [144..176] LP mint                [176..208] authority
     [208..216] reserve A              [216..224] reserve B
     [224..232] shares (the LP mint's supply, and the 1,000 locked)
+    [232..240] virtual reserve A      [240..248] virtual reserve B   (0 but in a curve pool)
 
     0 OpenPool        [0, bump, fee u16]
                       pool (W,S), authority (W), mint A, mint B, vault A, vault B, LP mint,
@@ -53,6 +54,12 @@ Pool account (256 bytes, owned by the program; created by whoever opens the pool
                       user's in (W), user's out (W), token program of in, of out
     3 Withdraw        [3, shares u64, minA u64, minB u64]
                       as Deposit
+    4 OpenCurve       [4, bump, fee u16, virtual B u64, amount A u64]
+                      as OpenPool, then creator (S), creator's A (W): a launch. The pool prices as if it
+                      held `virtual B` more of B than it does, and takes `amount A` of A from its creator
+                      (the token launched, all of it, as a rule). It has no liquidity to add or withdraw,
+                      ever: its curve runs from that first price for good, and pays out no more than it
+                      really holds.
 
 The LP mint is an SPL Token mint the opener creates first: no supply, no freeze authority, its mint
 authority the pool's authority. Vaults are token accounts of the authority (its associated token
@@ -84,6 +91,8 @@ abbrev offAuth   : UInt64 := 176
 abbrev offResA   : UInt64 := 208
 abbrev offResB   : UInt64 := 216
 abbrev offShares : UInt64 := 224
+abbrev offVirtA  : UInt64 := 232
+abbrev offVirtB  : UInt64 := 240
 abbrev poolSize  : UInt64 := 256
 
 abbrev maxFee : UInt16 := 1000
@@ -243,8 +252,8 @@ def withdrawStep (shares resA resB supply minA minB : UInt64) :
 
 /-! ## Instructions -/
 
-@[noinline] def openPool (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) : SolanaM Unit := do
-  SolanaM.require (ixLen >= 4) Err.invalidInstructionData
+/-- Opens a pool: its accounts checked, its record written. Returns the accounts a curve needs after. -/
+@[noinline] def openCore (a0 : AccountView) (progId ixPtr : Ptr) : SolanaM (AccountView × AccountView × AccountView × AccountView × AccountView) := do
   let pool := a0
   AccountView.requireNonDup pool
   let auth ← nextDistinct pool
@@ -289,6 +298,27 @@ def withdrawStep (shares resA resB supply minA minB : UInt64) :
   pubkeyCopy (d + offVaultB) (AccountView.keyPtr vaultB)
   pubkeyCopy (d + offLpMint) (AccountView.keyPtr lpMint)
   pubkeyCopy (d + offAuth) (AccountView.keyPtr auth)
+  return (progB0, mintA, vaultA, progA, auth)
+
+@[noinline] def openPool (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) : SolanaM Unit := do
+  SolanaM.require (ixLen >= 4) Err.invalidInstructionData
+  let _ ← openCore a0 progId ixPtr
+
+/-- A launch: a pool whose B side has a virtual reserve, funded with `amount A` of A by its creator. -/
+@[noinline] def openCurve (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) : SolanaM Unit := do
+  SolanaM.require (ixLen >= 20) Err.invalidInstructionData
+  let (last, mintA, vaultA, progA, _) ← openCore a0 progId ixPtr
+  let creator ← nextDistinct last
+  let creatorA ← nextDistinct creator
+  SolanaM.require (← AccountView.isSigner creator) Err.missingRequiredSignature
+  let virtB ← loadU64 ixPtr 4
+  let amountA ← loadU64 ixPtr 12
+  SolanaM.require (virtB > 0 && amountA > 0) Err.invalidArgument
+  let d := AccountView.dataPtr a0
+  let decA ← loadU8 d offDecA
+  tokenTransferChecked progA creatorA mintA vaultA creator amountA decA
+  storeU64 d offResA amountA
+  storeU64 d offVirtB virtB
 
 /-- The accounts of a deposit or a withdrawal, checked against the pool. -/
 structure Liquidity where
@@ -344,6 +374,8 @@ structure Liquidity where
   let minShares ← loadU64 ixPtr 17
   SolanaM.require (maxA > 0 && maxB > 0) Err.invalidArgument
   let d := AccountView.dataPtr l.pool
+  -- a curve's liquidity is its for good: none is added
+  SolanaM.require ((← loadU64 d offVirtA) == 0 && (← loadU64 d offVirtB) == 0) Err.invalidArgument
   let resA ← loadU64 d offResA
   let resB ← loadU64 d offResB
   let supply ← loadU64 d offShares
@@ -381,6 +413,8 @@ structure Liquidity where
   let minA ← loadU64 ixPtr 9
   let minB ← loadU64 ixPtr 17
   let d := AccountView.dataPtr l.pool
+  -- nor taken out
+  SolanaM.require ((← loadU64 d offVirtA) == 0 && (← loadU64 d offVirtB) == 0) Err.invalidArgument
   let resA ← loadU64 d offResA
   let resB ← loadU64 d offResB
   let supply ← loadU64 d offShares
@@ -432,12 +466,20 @@ structure Liquidity where
   let decOut ← loadU8 d (if aToB then offDecB else offDecA)
   let fee ← loadU16 d offFee
   let bump ← loadU8 d offBump
+  -- a curve prices on what it holds and what it counts as held (0 but in a curve)
+  let virtIn ← loadU64 d (if aToB then offVirtA else offVirtB)
+  let virtOut ← loadU64 d (if aToB then offVirtB else offVirtA)
+  let effIn ← checkedAdd64 resIn virtIn
+  let effOut ← checkedAdd64 resOut virtOut
   -- the fee stays in the pool (swapStep)
-  let (out, newIn, newOut) ← swapStep resIn resOut amountIn minOut fee
+  let (out, _, _) ← swapStep effIn effOut amountIn minOut fee
+  -- and pays out only what it really holds
+  SolanaM.require (out < resOut) Err.insufficientFunds
+  let newIn ← checkedAdd64 resIn amountIn
   tokenTransferChecked progIn userIn mintIn vaultIn user amountIn decIn
   tokenTransferCheckedSigned progOut vaultOut mintOut userOut auth out decOut tagAuth (AccountView.keyPtr pool) bump
   storeU64 d (if aToB then offResA else offResB) newIn
-  storeU64 d (if aToB then offResB else offResA) newOut
+  storeU64 d (if aToB then offResB else offResA) (resOut - out)
 
 def entrypoint (input : Ptr) : SolanaM Unit := do
   let (n, a0, ix, progId) ← Input.parseIxOnly input
@@ -455,6 +497,9 @@ def entrypoint (input : Ptr) : SolanaM Unit := do
   else if op == 3 then
     SolanaM.require (n == 14) Err.notEnoughAccountKeys
     withdraw a0 progId ix.ptr ix.len
+  else if op == 4 then
+    SolanaM.require (n == 13) Err.notEnoughAccountKeys
+    openCurve a0 progId ix.ptr ix.len
   else
     SolanaM.fail Err.invalidInstructionData
 
