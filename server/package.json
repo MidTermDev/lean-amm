@@ -1,0 +1,7 @@
+{
+  "name": "lean-amm-backend",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": { "start": "node index.mjs" }
+}

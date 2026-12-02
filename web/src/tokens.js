@@ -7,6 +7,9 @@ import { PublicKey } from "@solana/web3.js";
 import * as amm from "./amm.js";
 
 const API = "https://lite-api.jup.ag";
+// the backend's cached copies of Jupiter's answers, when there is one (else Jupiter itself)
+let backend = "";
+export const setBackend = (url) => { backend = url || ""; };
 const SOL = "So11111111111111111111111111111111111111112";
 export const LEAN = "B2HU7PEkoKmhkMhfZa5tFN3YJdwLeLq6Fg85saoo111";
 
@@ -27,6 +30,13 @@ export const POPULAR = Object.keys(TRUSTED);
 const cache = new Map(); // mint → info
 const unknown = new Set(); // mints Jupiter does not list: not asked about again
 const pricedAt = new Map(); // mint → when its price was last fetched (ms)
+
+/** A backend token (already shaped) into the cache. */
+export function remember(t) {
+  if (!t) return;
+  cache.set(t.mint, { ...t, token2022: t.tokenProgram === amm.TOKEN_2022.toBase58() });
+  if (t.usd != null) pricedAt.set(t.mint, Date.now());
+}
 
 function fromJupiter(t) {
   return {
@@ -65,6 +75,13 @@ export async function lookup(mints) {
   const want = [...new Set(mints.map((m) => (typeof m === "string" ? m : m.toBase58())))].filter((m) => !cache.has(m) && !unknown.has(m));
   for (let i = 0; i < want.length; i += 100) {
     const part = want.slice(i, i + 100);
+    if (backend) {
+      try {
+        const got = await getJson(`${backend}/token-info?mints=${part.join(",")}`);
+        for (const m of part) { if (got[m]) remember(got[m]); else unknown.add(m); }
+        continue;
+      } catch { /* then Jupiter */ }
+    }
     try {
       for (const t of await getJson(`${API}/tokens/v2/search?query=${part.join(",")}`)) cache.set(t.id, fromJupiter(t));
       for (const m of part) if (!cache.has(m)) unknown.add(m);
@@ -76,6 +93,13 @@ export async function lookup(mints) {
 export async function search(query) {
   const q = query.trim();
   if (!q) return [];
+  if (backend) {
+    try {
+      const found = await getJson(`${backend}/tokens?q=${encodeURIComponent(q)}`);
+      for (const t of found) remember(t);
+      return found.map((t) => info(t.mint));
+    } catch { /* then Jupiter */ }
+  }
   try {
     const found = (await getJson(`${API}/tokens/v2/search?query=${encodeURIComponent(q)}`)).map(fromJupiter);
     for (const t of found) cache.set(t.mint, t);
@@ -95,6 +119,13 @@ export async function prices(mints) {
   const out = {};
   if (!ids.length) return out;
   for (const m of ids) pricedAt.set(m, now);
+  if (backend) {
+    try {
+      const got = await getJson(`${backend}/token-info?mints=${ids.join(",")}`);
+      for (const [k, t] of Object.entries(got)) if (t) { remember(t); out[k] = t.usd; }
+      return out;
+    } catch { /* then Jupiter */ }
+  }
   try {
     const d = await getJson(`${API}/price/v3?ids=${ids.join(",")}`);
     for (const [k, v] of Object.entries(d)) {

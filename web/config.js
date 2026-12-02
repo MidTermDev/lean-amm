@@ -1,7 +1,8 @@
-// Where the program lives and which RPC the page reads from. `scripts/deploy.sh` fills in `program`.
+// Where the program lives and where the page reads from. `scripts/deploy.sh` fills in `program`.
 window.LEAN_AMM = {
   program: "AMXwyCL9aEBrbEWdMEi1ro89VCwPhNrQPdeRkGCf9n8E",
-  rpc: "/api/rpc", // or any RPC URL that allows browsers
+  api: "https://lean-amm-api-production.up.railway.app", // the backend (server/, on Railway): pools, token search, the RPC relay
+  rpc: "/api/rpc", // used only without a backend
   cluster: "mainnet-beta",
   source: "https://github.com/MidTermDev/lean-amm",
 };

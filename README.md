@@ -138,12 +138,13 @@ time, which `solana program deploy` does not do by itself, so extend first:
 
 ## The market page
 
-[`web/`](web/) is a static page (no server): it lists every pool of the program from an RPC node, quotes
-with the program's own formulas ([`web/src/amm.js`](web/src/amm.js)), and hands each transaction to the
-user's wallet (any Wallet Standard wallet: Phantom, Solflare, Backpack, ...).
+[`web/`](web/) is a static page: it lists every pool of the program, quotes with the program's own
+formulas ([`web/src/amm.js`](web/src/amm.js)), and hands each transaction to the user's wallet (any Wallet
+Standard wallet: Phantom, Solflare, Backpack, ...). Three views: Swap, Pools and Create.
 
 - **Swap** by token, not by pool: pick what you pay and what you receive, and the page routes through the
-  pool of that pair that pays the most, showing it, the price impact and the dollar values.
+  pool of that pair that pays the most. Half and Max, a live quote with its dollar value, price impact
+  (colored past 1% and 5%), minimum received, slippage presets, and a review step before the wallet signs.
 - **The token picker** ([`web/src/picker.js`](web/src/picker.js)) searches Jupiter's token list by name,
   symbol or mint address, lists your own tokens with their value, and marks what Jupiter has not verified,
   Token-2022 tokens and freezable ones. Every token shows the start of its mint, so that one of the many
@@ -154,13 +155,17 @@ user's wallet (any Wallet Standard wallet: Phantom, Solflare, Backpack, ...).
   with the market's, with a warning past 2% and a button that sets the second amount to the market price,
   since a pool opened off the market price is traded back to it at its depositor's expense. Two
   transactions, shown as two steps; if the second is not signed, it can be made later.
-- **Provide and withdraw** liquidity; SOL is wrapped and unwrapped for you. Settings: RPC endpoint,
-  slippage, priority fee.
+- **Pools**: every pool with its liquidity in dollars, price and reserves, your share of each, and
+  deposit and withdraw in place; SOL is wrapped and unwrapped for you. Settings: priority fee, RPC endpoint.
 
-`web/config.js` holds the program's address and the RPC the page reads from. Mainnet's public RPC refuses
-browsers, so by default the page goes through [`web/api/rpc.js`](web/api/rpc.js), a serverless function
-that passes on only what the page needs to the RPC node in `HELIUS_RPC_URL` (kept on the server). `cd web
-&& npm ci && npm run build` rebuilds `app.js` from `src/`. On Vercel, set the project's Root Directory to `web`.
+`web/config.js` holds the program's address and the backend the page reads from. The backend,
+[`server/`](server/) (Node, no dependencies), serves the pools with their tokens and prices in one cached
+answer (`/pools`), a cached token search (`/tokens`, `/token-info`), and a JSON-RPC relay (`/rpc`) that
+passes on only what the page needs to the RPC node in `HELIUS_RPC_URL`, kept on the server: listing this
+program's pools, reading accounts, and sending transactions that call this program, at one person's rate.
+`cd server && npm start` runs it (`PORT`, `HELIUS_RPC_URL`, `ALLOWED_ORIGINS`). Without a backend the page
+falls back to [`web/api/rpc.js`](web/api/rpc.js), the same relay as a serverless function. `cd web && npm ci
+&& npm run build` rebuilds `app.js` from `src/`. On Vercel, set the project's Root Directory to `web`.
 
 ## Credits
 
