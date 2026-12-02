@@ -9,9 +9,14 @@ const PROGRAM = process.env.LEAN_AMM_PROGRAM || "AMXwyCL9aEBrbEWdMEi1ro89VCwPhNr
 const ALLOWED = new Set([
   "getProgramAccounts", "getMultipleAccounts", "getAccountInfo", "getBalance", "getLatestBlockhash",
   "getMinimumBalanceForRentExemption", "getBlockHeight", "getSignatureStatuses", "sendTransaction",
-  "getTokenAccountBalance", "getSlot", "getTokenAccountsByOwner",
+  "getTokenAccountBalance", "getSlot", "getTokenAccountsByOwner", "getEpochInfo",
 ]);
 const B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+// lSOL's stake pool: a stake-pool program call is passed on when the transaction names this pool
+const STAKE_POOL_PROGRAM = "SPoo1Ku8WFXoNDMHPsrGSTSG1Y47rzgn41SLUNakuHy";
+const LSOL_POOL = process.env.LSOL_POOL || "FCYwiSDonugcEKUpMvAAuMiGhDErxG2kkLPMCkSFAYAM";
+const key58 = (k) => Buffer.from([...k].reduce((n, c) => n * 58n + BigInt(B58.indexOf(c)), 0n).toString(16).padStart(64, "0"), "hex");
+const STAKE_POOL_KEY = key58(STAKE_POOL_PROGRAM), LSOL_POOL_KEY = key58(LSOL_POOL);
 const PROGRAM_KEY = Buffer.from([...PROGRAM].reduce((n, c) => n * 58n + BigInt(B58.indexOf(c)), 0n).toString(16).padStart(64, "0"), "hex");
 
 /** Does this transaction (base64, legacy or v0) call the program? A program called is always among a
@@ -27,9 +32,11 @@ function callsProgram(base64) {
   o += 3;
   const keys = len(), at = o;
   o += 32 * keys + 32; // the keys, the blockhash
+  const named = (target) => { for (let j = 0; j < keys; j++) if (b.subarray(at + 32 * j, at + 32 * j + 32).equals(target)) return true; return false; };
   for (let i = len(); i > 0 && o < b.length; i--) {
     const k = b[o++];
     if (k < keys && b.subarray(at + 32 * k, at + 32 * k + 32).equals(PROGRAM_KEY)) return true;
+    if (k < keys && b.subarray(at + 32 * k, at + 32 * k + 32).equals(STAKE_POOL_KEY) && named(LSOL_POOL_KEY)) return true;
     skip(1); skip(1); // its accounts, its data
   }
   return false;

@@ -25,7 +25,7 @@ const TOKEN = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
 const TOKEN_2022 = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
 const TRUSTED = {
   [SOL]: "SOL", EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v: "USDC", Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB: "USDT",
-  B2HU7PEkoKmhkMhfZa5tFN3YJdwLeLq6Fg85saoo111: "LEAN", JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN: "JUP",
+  B2HU7PEkoKmhkMhfZa5tFN3YJdwLeLq6Fg85saoo111: "LEAN", LSoLDHpfdqaM4DSe76EX5Yj72ZT14UgLQFb7964QCib: "lSOL", JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN: "JUP",
   DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263: "BONK", J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn: "JitoSOL",
   mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So: "mSOL", "2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo": "PYUSD",
 };
@@ -41,13 +41,16 @@ function encode58(b) {
   return s;
 }
 const PROGRAM_KEY = decode58(PROGRAM);
+// lSOL's stake pool: a stake-pool program call is passed on when the transaction names this pool
+const STAKE_POOL_KEY = decode58("SPoo1Ku8WFXoNDMHPsrGSTSG1Y47rzgn41SLUNakuHy");
+const LSOL_POOL_KEY = decode58(process.env.LSOL_POOL || "FCYwiSDonugcEKUpMvAAuMiGhDErxG2kkLPMCkSFAYAM");
 
 // ------------------------------------------------------------------ the RPC relay
 
 const ALLOWED = new Set([
   "getProgramAccounts", "getMultipleAccounts", "getAccountInfo", "getBalance", "getLatestBlockhash",
   "getMinimumBalanceForRentExemption", "getBlockHeight", "getSignatureStatuses", "sendTransaction",
-  "getTokenAccountBalance", "getSlot", "getTokenAccountsByOwner",
+  "getTokenAccountBalance", "getSlot", "getTokenAccountsByOwner", "getEpochInfo",
 ]);
 
 /** Does this transaction (base64, legacy or v0) call the program? A program called is always among a
@@ -63,9 +66,11 @@ function callsProgram(base64) {
   o += 3;
   const keys = len(), at = o;
   o += 32 * keys + 32;
+  const named = (target) => { for (let j = 0; j < keys; j++) if (b.subarray(at + 32 * j, at + 32 * j + 32).equals(target)) return true; return false; };
   for (let i = len(); i > 0 && o < b.length; i--) {
     const k = b[o++];
     if (k < keys && b.subarray(at + 32 * k, at + 32 * k + 32).equals(PROGRAM_KEY)) return true;
+    if (k < keys && b.subarray(at + 32 * k, at + 32 * k + 32).equals(STAKE_POOL_KEY) && named(LSOL_POOL_KEY)) return true;
     skip(1); skip(1);
   }
   return false;

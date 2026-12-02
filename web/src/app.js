@@ -6,6 +6,7 @@ import { Connection, PublicKey } from "@solana/web3.js";
 import { getWallets } from "@wallet-standard/app";
 import * as amm from "./amm.js";
 import * as tokens from "./tokens.js";
+import * as sp from "./stakepool.js";
 import { pickToken, setUpPicker, icon, guardIcons } from "./picker.js";
 
 globalThis.Buffer = globalThis.Buffer || Buffer;
@@ -121,7 +122,7 @@ const heldTokens = async () => { if (!user) return null; if (!held) held = await
 let pools = [];
 let balances = { sol: 0n, tokens: new Map() };
 const sel = { from: SOL, to: null, inverted: false, manage: null, tab: "dep", mine: false };
-const open = { a: SOL, b: null, fee: 30, infoA: null, infoB: null, opened: null };
+const open = { a: SOL, b: null, fee: 0, infoA: null, infoB: null, opened: null };
 let loadedOnce = false;
 
 const asPool = (p) => ({
@@ -158,8 +159,21 @@ async function loadPools() {
   } catch (e) {
     if (!pools.length) $("poolList").innerHTML = `<div class="empty-state">Couldn't read the pools: ${esc(e.message || e)}. Retrying…</div>`;
   }
+  await loadStakePool().catch(() => {});
   await refreshBalances().catch(() => {});
   render();
+}
+
+/** lSOL's stake pool, and what its reserve can pay out now (less the reserve's own rent). */
+async function loadStakePool() {
+  if (!cfg.lsol?.pool) return;
+  const address = new PublicKey(cfg.lsol.pool);
+  const acc = await connection.getAccountInfo(address);
+  if (!acc) return;
+  stakePool = sp.parseStakePool(address, acc.data);
+  const reserve = await connection.getAccountInfo(stakePool.reserve);
+  reserveFree = reserve ? BigInt(reserve.lamports) - 2_282_880n : 0n;
+  if (reserveFree < 0n) reserveFree = 0n;
 }
 
 async function refreshBalances() {
@@ -167,6 +181,7 @@ async function refreshBalances() {
   const accs = new Set();
   for (const p of pools) { const u = amm.userAccounts(p, user); accs.add(u.a.toBase58()); accs.add(u.b.toBase58()); accs.add(u.lp.toBase58()); }
   for (const [m, info] of [[open.a, open.infoA], [open.b, open.infoB]]) if (m && info) accs.add(amm.ataOf(user, new PublicKey(m), info.owner).toBase58());
+  if (LSOL) accs.add(amm.ataOf(user, new PublicKey(LSOL), amm.TOKEN).toBase58());
   const keys = [...accs].map((a) => new PublicKey(a));
   const map = new Map();
   for (let i = 0; i < keys.length; i += 100) {
@@ -199,23 +214,78 @@ function route(from, to, amount) {
   return { best, count: cands.length };
 }
 
+// lSOL, Lean's staked SOL (an SPL stake pool, web/src/stakepool.js): SOL becomes lSOL at the pool's rate
+// and lSOL becomes SOL from the pool's reserve, with no pool and no slippage in between.
+const LSOL = cfg.lsol?.mint || "";
+let stakePool = null, reserveFree = 0n;
+
+/** Every way to trade `from` for `to`: the AMM's own pool, staking or withdrawing lSOL, and swaps that go
+ * through lSOL (SOL → lSOL → token, token → lSOL → SOL). With `amount` null, the shapes alone. */
+function routes(from, to, amount) {
+  const out = [], T = amm.TOKEN;
+  const direct = route(from, to, amount);
+  if (direct.best) {
+    const { p, aToB } = direct.best;
+    out.push({ kind: "amm", p, aToB, out: direct.best.out, fee: p.fee, count: direct.count,
+      decIn: aToB ? p.decA : p.decB, decOut: aToB ? p.decB : p.decA, progIn: aToB ? p.progA : p.progB, progOut: aToB ? p.progB : p.progA });
+  }
+  if (!stakePool || !LSOL) return out;
+  if (from === SOL && to === LSOL) out.push({ kind: "stake", out: amount ? sp.depositQuote(stakePool, amount) : 0n, fee: 0, decIn: 9, decOut: 9, progIn: T, progOut: T });
+  if (from === LSOL && to === SOL) {
+    const o = amount ? sp.withdrawQuote(stakePool, amount) : 0n;
+    if (o <= reserveFree) out.push({ kind: "unstake", out: o, fee: 10, decIn: 9, decOut: 9, progIn: T, progOut: T });
+  }
+  if (from === SOL && to !== LSOL) {
+    const r = route(LSOL, to, null).best;
+    if (r) {
+      const p = r.p, aIsL = key(p.mintA) === LSOL, q = amount ? sp.buyQuote(stakePool, p, amount) : null;
+      out.push({ kind: "buy", p, q, out: q ? q.out : 0n, fee: p.fee, decIn: 9, decOut: aIsL ? p.decB : p.decA, progIn: T, progOut: aIsL ? p.progB : p.progA });
+    }
+  }
+  if (to === SOL && from !== LSOL) {
+    const r = route(from, LSOL, null).best;
+    if (r) {
+      const p = r.p, aIsL = key(p.mintA) === LSOL, q = amount ? sp.sellQuote(stakePool, p, amount) : null;
+      const minL = q ? amm.atLeast(q.lsol, settings.slip) : 0n;
+      if (!q || sp.withdrawQuote(stakePool, minL) <= reserveFree)
+        out.push({ kind: "sell", p, q, minL, out: q ? q.out : 0n, fee: p.fee, decIn: aIsL ? p.decB : p.decA, decOut: 9, progIn: aIsL ? p.progB : p.progA, progOut: T });
+    }
+  }
+  return out;
+}
+
 /** Everything the swap card shows, for the current inputs. */
 function quote() {
-  const r0 = sel.to ? route(sel.from, sel.to, null).best : null;
-  const p = r0?.p;
-  const decIn = p ? (r0.aToB ? p.decA : p.decB) : tokens.info(sel.from).decimals;
-  const decOut = p ? (r0.aToB ? p.decB : p.decA) : (sel.to ? tokens.info(sel.to).decimals : null);
-  const progIn = p ? (r0.aToB ? p.progA : p.progB) : amm.TOKEN;
-  const progOut = p ? (r0.aToB ? p.progB : p.progA) : amm.TOKEN;
+  const shapes = sel.to ? routes(sel.from, sel.to, null) : [];
+  const shape = shapes[0];
+  const decIn = shape ? shape.decIn : (sel.from === SOL ? 9 : tokens.info(sel.from).decimals);
+  const decOut = shape ? shape.decOut : (sel.to ? tokens.info(sel.to).decimals : null);
   const amount = parseUnits($("swapIn").value, decIn);
-  const best = amount && sel.to ? route(sel.from, sel.to, amount).best : r0;
+  const all = amount && sel.to ? routes(sel.from, sel.to, amount) : shapes;
+  const best = amount ? all.reduce((b, r) => (!b || r.out > b.out ? r : b), null) : shape;
   const out = best && amount ? best.out : 0n;
   let impact = 0, spot = null;
   if (best) {
-    spot = ratio(best.ro, decOut, best.ri, decIn);
-    if (amount && out) impact = Math.max(0, 1 - ratio(out, decOut, amount, decIn) / (spot * (1 - best.p.fee / 10000)));
+    // the price for a sliver, through the same route: the impact is how far this amount falls short of it
+    const probe = BigInt(10) ** BigInt(Math.max(0, decIn - 3)) || 1n;
+    const pr = routes(sel.from, sel.to, probe).find((r) => r.kind === best.kind);
+    if (pr && pr.out) spot = ratio(pr.out, decOut, probe, decIn);
+    if (spot && amount && out) impact = Math.max(0, 1 - ratio(out, decOut, amount, decIn) / spot);
   }
-  return { best, decIn, decOut, progIn, progOut, amount, out, min: amm.atLeast(out, settings.slip), impact, spot, bal: spendableOf(sel.from, progIn), count: sel.to ? route(sel.from, sel.to, null).count : 0 };
+  const min = !best || !out ? 0n : best.kind === "sell" ? sp.withdrawQuote(stakePool, best.minL)
+    : best.kind === "stake" || best.kind === "unstake" ? out : amm.atLeast(out, settings.slip);
+  const progIn = best ? best.progIn : amm.TOKEN, progOut = best ? best.progOut : amm.TOKEN;
+  return { best, decIn, decOut, progIn, progOut, amount, out, min, impact, spot, bal: spendableOf(sel.from, progIn), count: shapes.length };
+}
+
+/** The transaction for a quote's route. */
+function buildSwap(q) {
+  const b = q.best;
+  if (b.kind === "amm") return amm.swapTx(program, b.p, user, b.aToB, q.amount, q.min, settings.prio);
+  if (b.kind === "stake") return sp.stakeTx(stakePool, user, q.amount, settings.prio);
+  if (b.kind === "unstake") return sp.unstakeTx(stakePool, user, q.amount, settings.prio);
+  if (b.kind === "buy") return sp.buyTx(program, stakePool, b.p, user, q.amount, q.min, settings.prio);
+  return sp.sellTx(program, stakePool, b.p, user, q.amount, b.minL, settings.prio);
 }
 const impactClass = (x) => (x > 0.05 ? "bad" : x > 0.01 ? "warn" : "good");
 
@@ -250,15 +320,23 @@ function renderSwap() {
 
   let facts = "";
   if (q.best) {
-    const cp = q.best.p;
+    const b = q.best, cp = b.p;
+    const poolLink = (x) => `<a href="${solscan("account", x.address.toBase58())}" target="_blank" rel="noopener">${tokens.short(x.address)}</a>`;
     if (q.amount && q.out) {
-      facts += fact("Minimum received", `${fmt(q.min, q.decOut)} ${esc(sym(sel.to))}`);
+      facts += fact(b.kind === "sell" ? "Minimum received (SOL)" : "Minimum received", `${fmt(q.min, q.decOut)} ${esc(sym(sel.to))}`);
       facts += fact("Price impact", `${(q.impact * 100).toFixed(2)}%`, impactClass(q.impact));
-      facts += fact("Pool fee (to liquidity providers)", `${cp.fee / 100}% · ${fmt((q.amount * BigInt(cp.fee)) / 10000n, q.decIn)} ${esc(sym(sel.from))}`);
-    } else facts += fact("Pool fee (to liquidity providers)", `${cp.fee / 100}%`);
+    }
+    if (cp) facts += fact("Pool fee (to liquidity providers)", `${cp.fee / 100}%`, cp.fee === 0 ? "good" : "");
+    if (b.kind === "unstake" || b.kind === "sell") facts += fact("lSOL withdrawal fee", "0.1%");
     facts += fact("Platform fee", "0", "good");
-    facts += fact("Slippage tolerance", `${settings.slip / 100}%`);
-    facts += fact("Route", `${esc(sym(cp.mintA))} / ${esc(sym(cp.mintB))} pool · <a href="${solscan("account", cp.address.toBase58())}" target="_blank" rel="noopener">${tokens.short(cp.address)}</a>${q.count > 1 ? ` (best of ${q.count})` : ""}`);
+    if (b.kind !== "stake" && b.kind !== "unstake") facts += fact("Slippage tolerance", `${settings.slip / 100}%`);
+    const route_ = b.kind === "amm" ? `${esc(sym(cp.mintA))} / ${esc(sym(cp.mintB))} pool · ${poolLink(cp)}`
+      : b.kind === "stake" ? "Staked with the Lean validator, at lSOL's rate"
+      : b.kind === "unstake" ? "Withdrawn from lSOL's reserve, at lSOL's rate"
+      : b.kind === "buy" ? `SOL staked into lSOL, then the lSOL / ${esc(sym(sel.to))} pool · ${poolLink(cp)}`
+      : `The ${esc(sym(sel.from))} / lSOL pool · ${poolLink(cp)}, then the lSOL withdrawn as SOL`;
+    facts += fact("Route", route_);
+    if (stakePool && (b.kind !== "amm")) facts += fact("lSOL rate", `1 lSOL = ${sp.rate(stakePool).toFixed(6)} SOL`);
   }
   $("swapFacts").innerHTML = facts;
   $("more").hidden = !q.best;
@@ -526,7 +604,7 @@ $("swapGo").onclick = () => {
   const rate = `1 ${esc(sym(sel.from))} = ${num(ratio(q.out, q.decOut, q.amount, q.decIn))} ${esc(sym(sel.to))}`;
   $("rvFacts").innerHTML = fact("Rate", rate) + fact("Minimum received", `${fmt(q.min, q.decOut)} ${esc(sym(sel.to))}`)
     + fact("Price impact", `${(q.impact * 100).toFixed(2)}%`, impactClass(q.impact))
-    + fact("Pool fee", `${q.best.p.fee / 100}%`) + fact("Platform fee", "0", "good")
+    + (q.best.p ? fact("Pool fee", `${q.best.p.fee / 100}%`) : "") + (q.best.kind === "unstake" || q.best.kind === "sell" ? fact("lSOL withdrawal fee", "0.1%") : "") + fact("Platform fee", "0", "good")
     + (usdOf(q.out, q.decOut, sel.to) ? fact("Value", "≈ " + dollars(usdOf(q.out, q.decOut, sel.to))) : "");
   $("rvGo").classList.toggle("danger", q.impact > 0.15);
   $("rvGo").textContent = q.impact > 0.15 ? "Confirm anyway" : "Confirm swap";
@@ -534,15 +612,10 @@ $("swapGo").onclick = () => {
 };
 $("rvGo").onclick = () => {
   $("reviewDialog").close();
-  const text = $("swapIn").value;
-  const [from, to] = [sel.from, sel.to];
-  const label = `Swap ${sym(from)} → ${sym(to)}`;
-  run($("swapGo"), label, () => {
-    const r0 = route(from, to, null).best;
-    const amount = parseUnits(text, r0.aToB ? r0.p.decA : r0.p.decB);
-    const { best } = route(from, to, amount);
-    return amm.swapTx(program, best.p, user, best.aToB, amount, amm.atLeast(best.out, settings.slip), settings.prio);
-  }, () => { $("swapIn").value = ""; });
+  const q = quote();
+  if (!q.best || !q.amount) return;
+  const verb = q.best.kind === "stake" ? "Stake" : q.best.kind === "unstake" ? "Unstake" : "Swap";
+  run($("swapGo"), `${verb} ${sym(sel.from)} → ${sym(sel.to)}`, () => buildSwap(q), () => { $("swapIn").value = ""; });
 };
 
 // slippage
@@ -663,6 +736,7 @@ const src = cfg.source || "https://github.com/MidTermDev/lean-amm";
 $("trustSource").href = $("footSource").href = src;
 $("trustVerify").href = solscan("account", program.toBase58()) + "#programVerification";
 $("footProgram").href = solscan("account", program.toBase58());
+$("feeDocs").href = src + "#opening-a-pool-with-a-fee";
 
 // ------------------------------------------------------------------ start
 

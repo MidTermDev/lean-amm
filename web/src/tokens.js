@@ -19,6 +19,7 @@ export const TRUSTED = {
   EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v: "USDC",
   Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB: "USDT",
   [LEAN]: "LEAN",
+  LSoLDHpfdqaM4DSe76EX5Yj72ZT14UgLQFb7964QCib: "lSOL",
   JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN: "JUP",
   DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263: "BONK",
   J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn: "JitoSOL",
@@ -26,6 +27,9 @@ export const TRUSTED = {
   "2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo": "PYUSD",
 };
 export const POPULAR = Object.keys(TRUSTED);
+/** Icons for trusted mints Jupiter may not list yet. */
+const ICONS = { LSoLDHpfdqaM4DSe76EX5Yj72ZT14UgLQFb7964QCib: "https://amm.leanclient.app/lsol.png" };
+const NAMES_ = { LSoLDHpfdqaM4DSe76EX5Yj72ZT14UgLQFb7964QCib: "Lean Staked SOL" };
 
 const cache = new Map(); // mint → info
 const unknown = new Set(); // mints Jupiter does not list: not asked about again
@@ -51,7 +55,9 @@ function fromJupiter(t) {
 /** What is known of a mint (a stub if nothing yet). */
 export function info(mint) {
   const k = typeof mint === "string" ? mint : mint.toBase58();
-  return cache.get(k) || { mint: k, symbol: TRUSTED[k] || "", name: "", icon: "", decimals: null, verified: !!TRUSTED[k], trusted: !!TRUSTED[k], usd: null };
+  const c = cache.get(k);
+  if (c) return c.icon || !ICONS[k] ? c : { ...c, icon: ICONS[k], name: c.name || NAMES_[k] || "" };
+  return { mint: k, symbol: TRUSTED[k] || "", name: NAMES_[k] || "", icon: ICONS[k] || "", decimals: k === "LSoLDHpfdqaM4DSe76EX5Yj72ZT14UgLQFb7964QCib" ? 9 : null, verified: !!TRUSTED[k], trusted: !!TRUSTED[k], usd: null };
 }
 
 export const short = (k) => { const s = typeof k === "string" ? k : k.toBase58(); return s.slice(0, 4) + "…" + s.slice(-4); };

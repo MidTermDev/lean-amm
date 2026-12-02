@@ -3,6 +3,7 @@ window.LEAN_AMM = {
   program: "AMXwyCL9aEBrbEWdMEi1ro89VCwPhNrQPdeRkGCf9n8E",
   api: "https://lean-amm-api-production.up.railway.app", // the backend (server/, on Railway): pools, token search, the RPC relay
   rpc: "/api/rpc", // used only without a backend
+  lsol: { pool: "FCYwiSDonugcEKUpMvAAuMiGhDErxG2kkLPMCkSFAYAM", mint: "LSoLDHpfdqaM4DSe76EX5Yj72ZT14UgLQFb7964QCib" }, // Lean's staked SOL
   cluster: "mainnet-beta",
   source: "https://github.com/MidTermDev/lean-amm",
 };

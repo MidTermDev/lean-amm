@@ -167,6 +167,29 @@ program's pools, reading accounts, and sending transactions that call this progr
 falls back to [`web/api/rpc.js`](web/api/rpc.js), the same relay as a serverless function. `cd web && npm ci
 && npm run build` rebuilds `app.js` from `src/`. On Vercel, set the project's Root Directory to `web`.
 
+## Opening a pool with a fee
+
+The market page opens pools with no swap fee. The program takes any fee from 0 to 1,000 hundredths of a
+percent (0% to 10%), fixed when the pool is opened and paid entirely to its liquidity providers. With the
+page's own client ([`web/src/amm.js`](web/src/amm.js)):
+
+```js
+import { Connection, PublicKey } from "@solana/web3.js";
+import * as amm from "./web/src/amm.js";
+
+const connection = new Connection("https://api.mainnet-beta.solana.com", "confirmed");
+const program = new PublicKey("AMXwyCL9aEBrbEWdMEi1ro89VCwPhNrQPdeRkGCf9n8E");
+// fee in hundredths of a percent: 30 is 0.3%
+const sign = async (tx) => { tx.partialSign(payer); return connection.sendRawTransaction(tx.serialize()); };
+const built = await amm.openPoolTx(connection, program, payer.publicKey, mintA, mintB, 30);
+await amm.send(connection, payer.publicKey, built, sign);
+// then the first deposit, which sets the price:
+await amm.send(connection, payer.publicKey, amm.depositTx(program, built.pool, payer.publicKey, amountA, amountB, 0n), sign);
+```
+
+`OpenPool`'s data is `[0, bump, fee u16 little-endian]`; its accounts are listed at the top of
+[`LeanAmm/Program.lean`](LeanAmm/Program.lean). A pool opened this way shows on the page like any other.
+
 ## Credits
 
 Built on [lean-svm](https://github.com/aeyakovenko/lean-svm) by Anatoly Yakovenko, whose AMM example
