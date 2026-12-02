@@ -325,7 +325,8 @@ async function pin(bytes, filename, type) {
     method: "POST", headers: { Authorization: `Bearer ${process.env.PINATA_JWT.trim()}` }, body: form, signal: AbortSignal.timeout(30000),
   });
   if (!r.ok) throw new Error(`IPFS upload failed (${r.status})`);
-  return `https://ipfs.io/ipfs/${(await r.json()).IpfsHash}`;
+  // (Pinata's gateway: ipfs.io and dweb.link now answer with a notice, not the file)
+  return `https://gateway.pinata.cloud/ipfs/${(await r.json()).IpfsHash}`;
 }
 
 /** A launch's metadata: its image and the token metadata JSON, pinned to IPFS when PINATA_JWT is set
