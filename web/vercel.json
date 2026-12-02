@@ -23,5 +23,11 @@
         }
       ]
     }
+  ],
+  "rewrites": [
+    {
+      "source": "/stake",
+      "destination": "/stake.html"
+    }
   ]
 }

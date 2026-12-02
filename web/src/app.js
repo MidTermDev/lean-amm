@@ -514,13 +514,14 @@ function renderOpen() {
   if (!user) go.disabled = false;
 }
 
-function render() { renderSwap(); renderPools(); renderManage(); renderOpen(); renderLaunch(); }
+function render() { renderSwap(); renderPools(); renderManage(); renderOpen(); renderLaunch(); renderStake(); }
 
 // ------------------------------------------------------------------ views (#swap, #pools, #create)
 
 function showView() {
-  const v = ["swap", "launch", "pools", "create"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "swap";
-  for (const id of ["swap", "launch", "pools", "create"]) $("view-" + id).hidden = id !== v;
+  const views = ["swap", "stake", "launch", "pools", "create"];
+  const v = views.includes(location.hash.slice(1)) ? location.hash.slice(1) : /\/stake\/?$/.test(location.pathname) ? "stake" : "swap";
+  for (const id of views) $("view-" + id).hidden = id !== v;
   for (const a of document.querySelectorAll(".tabs a")) a.toggleAttribute("aria-current", a.dataset.view === v), a.dataset.view === v && a.setAttribute("aria-current", "page");
   if (v === "create" && !open.infoA) refreshOpenMints().then(renderOpen);
   scrollTo({ top: 0 });
@@ -719,6 +720,95 @@ $("openGo").onclick = async () => {
   if (done) { open.opened = null; $("openAmtA").value = $("openAmtB").value = ""; renderOpen(); location.hash = "#pools"; }
 };
 
+
+
+// ------------------------------------------------------------------ staking (lSOL)
+
+const stake = { dir: "in" };
+const VOTE = cfg.lsol?.vote || "Ht7wK9baFqZe1SPAkQZWbBzrJWuwQvMWjjSozko1Z48t";
+/** The AMM's own SOL/lSOL pool (not a launch curve), the deepest. */
+const lsolPool = () => pools.filter((p) => !amm.isCurve(p) && [key(p.mintA), key(p.mintB)].sort().join() === [SOL, LSOL].sort().join())
+  .sort((x, y) => Number((key(y.mintA) === SOL ? y.resA : y.resB) - (key(x.mintA) === SOL ? x.resA : x.resB)))[0];
+
+/** Unstaking `tokens` of lSOL: instantly from the reserve, or through the SOL/lSOL pool, whichever pays more. */
+function unstakeRoutes(tokens) {
+  const out = [];
+  if (!stakePool) return out;
+  const instant = sp.withdrawQuote(stakePool, tokens);
+  if (instant > 0n && instant <= reserveFree) out.push({ kind: "reserve", out: instant });
+  const p = lsolPool();
+  if (p) { const aToB = key(p.mintA) === LSOL; const o = amm.poolSwapOut(p, aToB, tokens); if (o > 0n) out.push({ kind: "pool", out: o, p, aToB }); }
+  return out.sort((a, b) => (b.out > a.out ? 1 : -1));
+}
+
+function renderStake() {
+  if (!$("view-stake")) return;
+  const solUsd = tokens.info(SOL).usd;
+  const rate = stakePool ? sp.rate(stakePool) : null;
+  $("stRate").textContent = rate ? `${rate.toFixed(6)} SOL` : "–";
+  $("stTotal").textContent = stakePool ? `${num(Number(stakePool.totalLamports) / 1e9)} SOL` : "–";
+  $("stApy").textContent = "≈ 5%";
+  const p = lsolPool();
+  const link = (k) => `<a href="${solscan("account", k)}" target="_blank" rel="noopener">${tokens.short(k)}</a>`;
+  $("stFacts").innerHTML = fact("Validator", link(VOTE)) + fact("Stake pool", cfg.lsol ? link(cfg.lsol.pool) : "–") + fact("lSOL mint", LSOL ? link(LSOL) : "–")
+    + fact("Fees", "0% to stake · 1% of rewards · 0.1% instant unstake") + fact("Validator commission", "5%")
+    + fact("Instant unstake, from the reserve", stakePool ? `${num(Number(reserveFree) / 1e9)} SOL` : "–")
+    + (p ? fact("SOL / lSOL pool, 0% fee", `${num(Number(key(p.mintA) === SOL ? p.resA : p.resB) / 1e9)} SOL + ${num(Number(key(p.mintA) === SOL ? p.resB : p.resA) / 1e9)} lSOL`) : "")
+    + fact("Estimated yield", "network staking rewards, less the 5% commission and the pool's 1%");
+  const inn = stake.dir === "in";
+  $("stTabIn").setAttribute("aria-selected", inn); $("stTabOut").setAttribute("aria-selected", !inn);
+  $("stInLab").textContent = inn ? "You stake" : "You unstake";
+  $("stInTok").innerHTML = icon(tokens.info(inn ? SOL : LSOL)) + `<span>${inn ? "SOL" : "lSOL"}</span>`;
+  $("stOutTok").innerHTML = icon(tokens.info(inn ? LSOL : SOL)) + `<span>${inn ? "lSOL" : "SOL"}</span>`;
+  guardIcons($("view-stake"));
+  const bal = inn ? spendableOf(SOL, amm.TOKEN) : spendableOf(LSOL, amm.TOKEN);
+  $("stBal").textContent = user ? `Balance ${fmt(bal, 9)}` : "";
+  const amount = parseUnits($("stIn").value, 9);
+  let out = 0n, route = null;
+  if (amount && stakePool) {
+    if (inn) out = sp.depositQuote(stakePool, amount);
+    else { route = unstakeRoutes(amount)[0] || null; out = route ? route.out : 0n; }
+  }
+  $("stOut").value = out ? fmt(out, 9, 6) : "";
+  const usd = (u, lsol) => (solUsd && u ? "≈ " + dollars((Number(u) / 1e9) * solUsd * (lsol ? rate || 1 : 1)) : " ");
+  $("stInUsd").textContent = usd(amount, !inn); $("stOutUsd").textContent = usd(out, inn);
+  let q = "";
+  if (amount && out) {
+    if (inn) q = fact("Rate", `1 SOL = ${(1 / (rate || 1)).toFixed(6)} lSOL`) + fact("Route", "Staked with the Lean validator, no slippage");
+    else q = fact("Route", route.kind === "reserve" ? "Instantly from the reserve, at lSOL's rate (0.1% fee)" : "The SOL / lSOL pool, 0% fee")
+      + (route.kind === "pool" ? fact("Minimum received", `${fmt(amm.atLeast(out, settings.slip), 9)} SOL`) : "");
+  }
+  $("stQuote").innerHTML = q;
+  const go = $("stGo"); let label, ok = true;
+  if (!user) label = "Connect a wallet";
+  else if (!stakePool) { label = "Loading lSOL…"; ok = false; }
+  else if (!amount) { label = "Enter an amount"; ok = false; }
+  else if (amount > bal) { label = `Insufficient ${inn ? "SOL" : "lSOL"}`; ok = false; }
+  else if (!out) { label = inn ? "Amount too small" : "More than instant liquidity"; ok = false; }
+  else label = inn ? "Stake" : "Unstake";
+  go.textContent = label; go.disabled = !ok;
+  $("stNote").textContent = !inn && amount && !out ? "Larger than what can be unstaked instantly right now. Unstake less, or check back after the next epoch, when the reserve refills." : "";
+  const held = user ? spendableOf(LSOL, amm.TOKEN) : 0n;
+  $("stMine").innerHTML = user ? fact("Your lSOL", `${fmt(held, 9)} lSOL`) + fact("Worth", `${fmt(stakePool ? sp.withdrawQuote({ ...stakePool, solWithdrawalFee: { numerator: 0n, denominator: 0n } }, held) : held, 9)} SOL`) : fact("Your lSOL", "connect a wallet to see it");
+}
+
+$("stTabIn").onclick = () => { stake.dir = "in"; $("stIn").value = ""; renderStake(); };
+$("stTabOut").onclick = () => { stake.dir = "out"; $("stIn").value = ""; renderStake(); };
+$("stIn").oninput = (e) => { e.target.value = e.target.value.replace(/[^0-9.,]/g, ""); renderStake(); };
+const stakeFraction = (n, d) => { if (!user) { askWallet(); return; } const bal = stake.dir === "in" ? spendableOf(SOL, amm.TOKEN) : spendableOf(LSOL, amm.TOKEN); $("stIn").value = plain((bal * n) / d, 9); renderStake(); };
+$("stHalf").onclick = () => stakeFraction(1n, 2n);
+$("stMax").onclick = () => stakeFraction(1n, 1n);
+$("stGo").onclick = () => {
+  if (!user) { askWallet(); return; }
+  const amount = parseUnits($("stIn").value, 9);
+  if (!amount || !stakePool) return;
+  if (stake.dir === "in") { run($("stGo"), `Stake ${fmt(amount, 9)} SOL`, () => sp.stakeTx(stakePool, user, amount, settings.prio), () => { $("stIn").value = ""; }); return; }
+  run($("stGo"), `Unstake ${fmt(amount, 9)} lSOL`, () => {
+    const r = unstakeRoutes(amount)[0];
+    if (!r) throw new Error("more than can be unstaked instantly right now");
+    return r.kind === "reserve" ? sp.unstakeTx(stakePool, user, amount, settings.prio) : amm.swapTx(program, r.p, user, r.aToB, amount, amm.atLeast(r.out, settings.slip), settings.prio);
+  }, () => { $("stIn").value = ""; });
+};
 
 // ------------------------------------------------------------------ launches
 

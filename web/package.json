@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "esbuild src/app.js --bundle --minify --format=esm --target=es2020 --outfile=app.js --define:process.env.NODE_ENV='\"production\"' --define:global=globalThis && rm -rf dist && mkdir dist && cp index.html config.js theme.js logo.svg app.js lsol.json lsol.png dist/"
+    "build": "esbuild src/app.js --bundle --minify --format=esm --target=es2020 --outfile=app.js --define:process.env.NODE_ENV='\"production\"' --define:global=globalThis && rm -rf dist && mkdir dist && cp index.html config.js theme.js logo.svg app.js lsol.json lsol.png dist/ && mkdir dist/s && cp app.js config.js theme.js logo.svg lsol.png dist/s/ && sed -e 's|src=\"config.js\"|src=\"/s/config.js\"|; s|src=\"app.js\"|src=\"/s/app.js\"|; s|src=\"theme.js\"|src=\"/s/theme.js\"|; s|href=\"logo.svg\"|href=\"/s/logo.svg\"|; s|src=\"logo.svg\"|src=\"/s/logo.svg\"|' index.html > dist/stake.html"
   },
   "dependencies": {
     "@solana/web3.js": "1.98.4",

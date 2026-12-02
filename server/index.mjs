@@ -24,7 +24,7 @@ import { mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
 const PORT = Number(process.env.PORT || 8080);
 const UPSTREAM = process.env.HELIUS_RPC_URL || process.env.RPC_URL || "https://api.mainnet-beta.solana.com";
 const PROGRAM = process.env.LEAN_AMM_PROGRAM || "AMXwyCL9aEBrbEWdMEi1ro89VCwPhNrQPdeRkGCf9n8E";
-const ORIGINS = (process.env.ALLOWED_ORIGINS || "https://amm.leanclient.app").split(",");
+const ORIGINS = (process.env.ALLOWED_ORIGINS || "https://amm.leanclient.app,https://leanclient.app").split(",");
 const JUP = "https://lite-api.jup.ag";
 const SOL = "So11111111111111111111111111111111111111112";
 const TOKEN = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";

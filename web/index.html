@@ -304,6 +304,7 @@
     <a class="brand" href="#swap" aria-label="Lean AMM"><img src="logo.svg" alt=""><span>LEAN AMM</span></a>
     <nav class="tabs" aria-label="Sections">
       <a href="#swap" data-view="swap">Swap</a>
+      <a href="#stake" data-view="stake">Stake</a>
       <a href="#launch" data-view="launch">Launch</a>
       <a href="#pools" data-view="pools">Pools</a>
       <a href="#create" data-view="create">Create</a>
@@ -366,6 +367,42 @@
   </section>
 
 
+
+  <!-- ======================= stake ======================= -->
+  <section class="view" id="view-stake" hidden>
+    <div class="launch">
+      <div class="explain">
+        <h2>Stake SOL with Lean</h2>
+        <p>Stake SOL and get lSOL, Lean's staked SOL. lSOL rises against SOL as staking rewards come in, stays yours to trade, and turns back into SOL whenever you like. The SOL behind it is delegated to the Lean validator, a Solana validator written in Lean.</p>
+        <div class="stats">
+          <div class="stat"><span class="tag">1 lSOL</span><b id="stRate">–</b></div>
+          <div class="stat"><span class="tag">total staked</span><b id="stTotal">–</b></div>
+          <div class="stat"><span class="tag">est. yield</span><b id="stApy">–</b></div>
+        </div>
+        <div class="card panel" style="color:var(--ink)">
+          <div class="facts" style="padding:0" id="stFacts"></div>
+        </div>
+      </div>
+      <div class="card swap" style="max-width:none">
+        <div class="tabs2" role="tablist"><button type="button" role="tab" id="stTabIn" aria-selected="true">Stake</button><button type="button" role="tab" id="stTabOut" aria-selected="false">Unstake</button></div>
+        <div class="box" style="margin-top:12px">
+          <div class="row"><label for="stIn" id="stInLab">You stake</label><span class="sub bal num" id="stBal"></span></div>
+          <div class="row"><input class="amt" id="stIn" inputmode="decimal" autocomplete="off" placeholder="0"><span class="tok" id="stInTok" style="cursor:default"></span></div>
+          <div class="sub"><span class="num" id="stInUsd">&nbsp;</span><span class="bal"><button class="pill" id="stHalf" type="button">Half</button><button class="pill" id="stMax" type="button">Max</button></span></div>
+        </div>
+        <div class="flip"><span></span></div>
+        <div class="box">
+          <div class="row"><span class="lab">You receive</span></div>
+          <div class="row"><input class="amt" id="stOut" readonly tabindex="-1" placeholder="0"><span class="tok" id="stOutTok" style="cursor:default"></span></div>
+          <div class="sub"><span class="num" id="stOutUsd">&nbsp;</span></div>
+        </div>
+        <div class="facts" id="stQuote"></div>
+        <button class="go" id="stGo" type="button">Connect a wallet</button>
+        <p class="note" id="stNote"></p>
+        <div class="facts" id="stMine" style="border-top:1px solid var(--paper-3);margin-top:14px;padding-top:12px"></div>
+      </div>
+    </div>
+  </section>
   <!-- ======================= launch ======================= -->
   <section class="view" id="view-launch" hidden>
     <div class="launch">
