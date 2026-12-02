@@ -129,6 +129,7 @@ const asPool = (p) => ({
   ...p, address: new PublicKey(p.address), mintA: new PublicKey(p.mintA), mintB: new PublicKey(p.mintB),
   vaultA: new PublicKey(p.vaultA), vaultB: new PublicKey(p.vaultB), lpMint: new PublicKey(p.lpMint), auth: new PublicKey(p.auth),
   progA: new PublicKey(p.progA), progB: new PublicKey(p.progB), resA: BigInt(p.resA), resB: BigInt(p.resB), shares: BigInt(p.shares),
+  virtA: BigInt(p.virtA ?? 0), virtB: BigInt(p.virtB ?? 0),
 });
 const tvlOf = (p) => [[p.mintA, p.resA, p.decA], [p.mintB, p.resB, p.decB]]
   .reduce((v, [m, r, d]) => { const t = tokens.info(m); return v + (t.verified && t.usd ? (Number(r) / 10 ** d) * t.usd : 0); }, 0);
@@ -206,9 +207,9 @@ function route(from, to, amount) {
   let best = null;
   for (const p of cands) {
     const aToB = key(p.mintA) === from;
-    const [ri, ro] = aToB ? [p.resA, p.resB] : [p.resB, p.resA];
+    const [ri, ro] = aToB ? [p.resA + (p.virtA ?? 0n), p.resB + (p.virtB ?? 0n)] : [p.resB + (p.virtB ?? 0n), p.resA + (p.virtA ?? 0n)];
     if (ri === 0n || ro === 0n) continue;
-    const out = amount ? amm.swapOut(ri, ro, amount, p.fee) : 0n;
+    const out = amount ? amm.poolSwapOut(p, aToB, amount) : 0n;
     if (!best || (amount ? out > best.out : ro > best.depth)) best = { p, aToB, out, depth: ro, ri, ro };
   }
   return { best, count: cands.length };
@@ -380,16 +381,19 @@ function renderPools() {
     const k = pools.indexOf(p);
     const ia = tokens.info(p.mintA), ib = tokens.info(p.mintB);
     const tvl = tvlOf(p);
-    const price = p.resA > 0n && p.resB > 0n ? `1 ${esc(sym(p.mintA))} = ${num(ratio(p.resB, p.decB, p.resA, p.decA))} ${esc(sym(p.mintB))}` : "empty";
+    const ea = p.resA + (p.virtA ?? 0n), eb = p.resB + (p.virtB ?? 0n);
+    const price = ea > 0n && eb > 0n ? `1 ${esc(sym(p.mintA))} = ${num(ratio(eb, p.decB, ea, p.decA))} ${esc(sym(p.mintB))}` : "empty";
+    const c = curveState(p);
+    const launch = c ? `<span class="badge-l${c.progress >= 1 ? " done" : ""}">${c.progress >= 1 ? "bonded" : "launch"}</span>${c.mcap ? ` <span style="color:var(--ink-3);font-size:13px">${dollars(c.mcap)} mcap</span>` : ""}<div class="prog"><span style="width:${Math.min(100, c.progress * 100).toFixed(1)}%"></span></div>` : "";
     const h = lpHeld(p);
     const share = h > 0n && p.shares > 0n ? `<span class="chip mine">${((Number(h) / Number(p.shares)) * 100).toPrecision(3)}%</span>` : `<span style="color:var(--ink-3)">–</span>`;
     return `<div class="prow">
-      <div class="pair"><span class="pairicons">${icon(ia)}${icon(ib)}</span><div><b>${esc(sym(p.mintA))} / ${esc(sym(p.mintB))} <span class="chip">${p.fee / 100}%</span></b><small><a href="${solscan("account", p.address.toBase58())}" target="_blank" rel="noopener">${tokens.short(p.address)}</a></small></div></div>
+      <div class="pair"><span class="pairicons">${icon(ia)}${icon(ib)}</span><div><b>${esc(sym(p.mintA))} / ${esc(sym(p.mintB))} <span class="chip">${p.fee / 100}%</span>${launch}</b><small><a href="${solscan("account", p.address.toBase58())}" target="_blank" rel="noopener">${tokens.short(p.address)}</a></small></div></div>
       <div class="num"><span class="k">Liquidity</span>${tvl ? dollars(tvl) : "–"}</div>
       <div class="num"><span class="k">Price</span>${price}</div>
       <div class="num" style="font-size:14px"><span class="k">Reserves</span>${fmt(p.resA, p.decA, 2)} ${esc(sym(p.mintA))}<br>${fmt(p.resB, p.decB, 2)} ${esc(sym(p.mintB))}</div>
       <div><span class="k">Your share</span>${share}</div>
-      <div class="acts"><button class="act" type="button" data-swap="${k}">Swap</button><button class="act primary" type="button" data-manage="${k}">${h > 0n ? "Manage" : "Add liquidity"}</button></div>
+      <div class="acts">${c ? `<button class="act primary" type="button" data-swap="${k}">Trade</button>` : `<button class="act" type="button" data-swap="${k}">Swap</button><button class="act primary" type="button" data-manage="${k}">${h > 0n ? "Manage" : "Add liquidity"}</button>`}</div>
     </div>`;
   }).join("");
   guardIcons($("poolList"));
@@ -510,13 +514,13 @@ function renderOpen() {
   if (!user) go.disabled = false;
 }
 
-function render() { renderSwap(); renderPools(); renderManage(); renderOpen(); }
+function render() { renderSwap(); renderPools(); renderManage(); renderOpen(); renderLaunch(); }
 
 // ------------------------------------------------------------------ views (#swap, #pools, #create)
 
 function showView() {
-  const v = ["swap", "pools", "create"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "swap";
-  for (const id of ["swap", "pools", "create"]) $("view-" + id).hidden = id !== v;
+  const v = ["swap", "launch", "pools", "create"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "swap";
+  for (const id of ["swap", "launch", "pools", "create"]) $("view-" + id).hidden = id !== v;
   for (const a of document.querySelectorAll(".tabs a")) a.toggleAttribute("aria-current", a.dataset.view === v), a.dataset.view === v && a.setAttribute("aria-current", "page");
   if (v === "create" && !open.infoA) refreshOpenMints().then(renderOpen);
   scrollTo({ top: 0 });
@@ -645,7 +649,11 @@ $("fAll").onclick = () => { sel.mine = false; renderPools(); };
 $("fMine").onclick = () => { sel.mine = true; renderPools(); };
 $("poolList").onclick = (e) => {
   const b = e.target.closest("button"); if (!b) return;
-  if (b.dataset.swap) { const p = pools[Number(b.dataset.swap)]; sel.from = key(p.mintA); sel.to = key(p.mintB); location.hash = "#swap"; renderSwap(); }
+  if (b.dataset.swap) {
+    const p = pools[Number(b.dataset.swap)];
+    if (amm.isCurve(p)) { sel.from = SOL; sel.to = key(p.mintA); } else { sel.from = key(p.mintA); sel.to = key(p.mintB); }
+    location.hash = "#swap"; renderSwap();
+  }
   if (b.dataset.manage) openManage(Number(b.dataset.manage), lpHeld(pools[Number(b.dataset.manage)]) > 0n ? "dep" : "dep");
 };
 function follow(side) {
@@ -710,6 +718,122 @@ $("openGo").onclick = async () => {
   const done = await run($("openGo"), "First deposit", () => amm.depositTx(program, open.opened, user, x, y, amm.atLeast(amm.firstShares(x, y) - amm.LOCKED, settings.slip), settings.prio));
   if (done) { open.opened = null; $("openAmtA").value = $("openAmtB").value = ""; renderOpen(); location.hash = "#pools"; }
 };
+
+
+// ------------------------------------------------------------------ launches
+
+const SQRT7 = Math.sqrt(7);
+/** Where a launch curve stands: its token's supply (from the curve: virtual·supply = (real + virtual)·left),
+ * market cap in dollars, and progress from the first price to seven times it (bonded). */
+function curveState(p) {
+  if (!amm.isCurve(p) || !(p.virtB > 0n)) return null;
+  const eb = p.resB + p.virtB;
+  const supply = Number(eb) * Number(p.resA) / Number(p.virtB);
+  const priceB = Number(eb) / Number(p.resA) * 10 ** (p.decA - p.decB); // B per whole token
+  const bUsd = tokens.info(p.mintB).usd || (key(p.mintB) === LSOL && stakePool && tokens.info(SOL).usd ? tokens.info(SOL).usd * sp.rate(stakePool) : null);
+  const mcap = bUsd ? priceB * (supply / 10 ** p.decA) * bUsd : null;
+  return { supply, mcap, progress: Number(p.resB) / ((SQRT7 - 1) * Number(p.virtB)) };
+}
+
+const LAUNCH = { supply: 1_000_000_000_000_000n, decimals: 6, startUsd: 5000 };
+let launchImage = null; // a data URL, 512 px
+
+/** The image chosen, drawn into a 512-pixel square (cropped to fill), as a data URL. */
+async function squareImage(file) {
+  if (file.type === "image/gif" && file.size <= 900_000) return new Promise((r, j) => { const f = new FileReader(); f.onload = () => r(f.result); f.onerror = j; f.readAsDataURL(file); });
+  const img = await createImageBitmap(file);
+  const n = Math.min(img.width, img.height), c = document.createElement("canvas");
+  c.width = c.height = 512;
+  c.getContext("2d").drawImage(img, (img.width - n) / 2, (img.height - n) / 2, n, n, 0, 0, 512, 512);
+  const webp = c.toDataURL("image/webp", 0.9);
+  return webp.startsWith("data:image/webp") ? webp : c.toDataURL("image/png");
+}
+
+/** The virtual reserve for a $5,000 start: that much lSOL at today's SOL price and lSOL's rate. */
+function startReserve() {
+  const solUsd = tokens.info(SOL).usd;
+  if (!solUsd || !stakePool) return null;
+  return BigInt(Math.round((LAUNCH.startUsd / solUsd / sp.rate(stakePool)) * 1e9));
+}
+
+function launchFields() {
+  const v = (id) => $(id).value.trim();
+  return { name: v("lName"), symbol: v("lSymbol").replace(/\s/g, ""), description: v("lDesc"), website: v("lWeb"), twitter: v("lX"), telegram: v("lTg") };
+}
+
+function renderLaunch() {
+  const f = launchFields(), virt = startReserve();
+  const buy = parseUnits($("lBuy").value, 9);
+  $("lBuyBal").textContent = user ? `Balance ${fmt(spendableOf(SOL, amm.TOKEN), 9)}` : "";
+  let facts = "";
+  if (virt) {
+    facts += fact("Virtual reserve (no one deposits it)", `${fmt(virt, 9, 2)} lSOL ≈ $5,000`);
+    if (buy && stakePool) {
+      const lsol = sp.depositQuote(stakePool, buy);
+      const spend = lsol - lsol / 1000n;
+      const out = amm.swapOut(virt, LAUNCH.supply, spend, 0);
+      $("lBuyOut").textContent = `≈ ${(Number(out) / Number(LAUNCH.supply) * 100).toFixed(2)}% of the supply`;
+    } else $("lBuyOut").innerHTML = "&nbsp;";
+  }
+  facts += fact("Rent, paid once", "≈ 0.01 SOL");
+  $("lFacts").innerHTML = facts;
+  const go = $("lGo");
+  const ready = launchImage && f.name && f.symbol;
+  const bad = [f.website, f.twitter, f.telegram].some((u) => u && !/^https:\/\/\S+$/.test(u));
+  let label = "Launch", ok = true;
+  if (!user) label = "Connect a wallet";
+  else if (!cfg.launches) { label = "Launches open soon"; ok = false; }
+  else if (!virt) { label = "Waiting for the SOL price"; ok = false; }
+  else if (!launchImage) { label = "Add an image"; ok = false; }
+  else if (!f.name || !f.symbol) { label = "Name and ticker"; ok = false; }
+  else if (bad) { label = "Links must start with https://"; ok = false; }
+  else if (buy && buy > spendableOf(SOL, amm.TOKEN)) { label = "Insufficient SOL"; ok = false; }
+  else if (buy) label = `Launch and buy ${fmt(buy, 9)} SOL`;
+  go.textContent = label; go.disabled = !ok || (user && !ready);
+  $("lNote").textContent = !cfg.launches ? "The program upgrade that adds launches is on its way: everything else here works." : "";
+}
+
+async function setLaunchImage(file) {
+  if (!file) return;
+  try {
+    launchImage = await squareImage(file);
+    $("lPreview").outerHTML = `<img id="lPreview" alt="" src="${launchImage}">`;
+  } catch { toast("That image couldn't be read", "Try a PNG or JPEG.", "bad"); }
+  renderLaunch();
+}
+$("lImage").onchange = (e) => setLaunchImage(e.target.files[0]);
+$("lDrop").ondragover = (e) => { e.preventDefault(); $("lDrop").classList.add("over"); };
+$("lDrop").ondragleave = () => $("lDrop").classList.remove("over");
+$("lDrop").ondrop = (e) => { e.preventDefault(); $("lDrop").classList.remove("over"); setLaunchImage(e.dataTransfer.files[0]); };
+for (const id of ["lName", "lSymbol", "lDesc", "lWeb", "lX", "lTg", "lBuy"]) $(id).oninput = renderLaunch;
+
+$("lGo").onclick = async () => {
+  if (!user) { askWallet(); return; }
+  const f = launchFields(), virt = startReserve(), buy = parseUnits($("lBuy").value, 9);
+  let mint = null;
+  const ok = await run($("lGo"), `Launch ${f.symbol}`, async () => {
+    const r = await fetch(API + "/metadata", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...f, image: launchImage }) });
+    const m = await r.json();
+    if (!r.ok) throw new Error(m.error || `metadata upload failed (${r.status})`);
+    const built = await amm.launchTx(connection, program, user, { name: f.name, symbol: f.symbol, uri: m.uri, supply: LAUNCH.supply, decimals: LAUNCH.decimals, quote: stakePool.mint, virtB: virt }, settings.prio);
+    mint = built.pool.mintA.toBase58();
+    tokens.remember({ mint, symbol: f.symbol, name: f.name, icon: m.image, decimals: LAUNCH.decimals, verified: false, trusted: false, tokenProgram: amm.TOKEN.toBase58() });
+    launched = built.pool;
+    return built;
+  });
+  if (!ok) return;
+  if (buy && launched) {
+    await loadStakePool();
+    const q = sp.buyQuote(stakePool, launched, buy);
+    await run($("lGo"), `Buy ${f.symbol}`, () => sp.buyTx(program, stakePool, launched, user, buy, amm.atLeast(q.out, settings.slip), settings.prio));
+  }
+  launchImage = null;
+  for (const id of ["lName", "lSymbol", "lDesc", "lWeb", "lX", "lTg", "lBuy"]) $(id).value = "";
+  $("lPreview").outerHTML = `<span class="ph" id="lPreview">+</span>`;
+  sel.from = SOL; sel.to = mint; location.hash = "#swap"; render();
+  toast(`${f.symbol} is live`, "Its market is open: share the page.", "ok");
+};
+let launched = null;
 
 // ------------------------------------------------------------------ chrome: wallet, settings, theme, dialogs
 
