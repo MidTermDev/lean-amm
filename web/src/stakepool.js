@@ -117,15 +117,13 @@ export function buyQuote(pool, ammPool, lamports) {
   const minted = depositQuote(pool, lamports);
   const spend = minted - minted / MARGIN;
   const aToB = ammPool.mintA.equals(pool.mint);
-  const [ri, ro] = aToB ? [ammPool.resA, ammPool.resB] : [ammPool.resB, ammPool.resA];
-  return { minted, spend, aToB, out: amm.swapOut(ri, ro, spend, ammPool.fee) };
+  return { minted, spend, aToB, out: amm.poolSwapOut(ammPool, aToB, spend) };
 }
 
 /** What a token → SOL swap through lSOL pays: the lSOL out of the AMM, and the SOL it withdraws. */
 export function sellQuote(pool, ammPool, amountIn) {
   const aToB = !ammPool.mintA.equals(pool.mint);
-  const [ri, ro] = aToB ? [ammPool.resA, ammPool.resB] : [ammPool.resB, ammPool.resA];
-  const lsol = amm.swapOut(ri, ro, amountIn, ammPool.fee);
+  const lsol = amm.poolSwapOut(ammPool, aToB, amountIn);
   return { lsol, aToB, out: withdrawQuote(pool, lsol) };
 }
 

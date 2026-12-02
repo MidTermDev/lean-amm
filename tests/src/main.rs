@@ -595,6 +595,7 @@ fn open_curve_ix(c: &Chain, p: &Pool, creator: &Address, creator_a: &Address, vi
     let mut ix = open_ix(c, p, p.bump, p.fee as u16, &p.auth, (&p.vault_a, &p.vault_b), &p.lp_mint);
     ix.data[0] = 4;
     ix.accounts[4] = AccountMeta::new(p.vault_a, false); // vault A receives the supply
+    ix.accounts.remove(6); // a curve has no LP mint
     ix.data.extend_from_slice(&virt_b.to_le_bytes());
     ix.data.extend_from_slice(&amount_a.to_le_bytes());
     ix.accounts.push(AccountMeta::new_readonly(*creator, true));

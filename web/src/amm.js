@@ -35,6 +35,7 @@ export function parsePool(address, data) {
     mintA: key(b, 16), mintB: key(b, 48), vaultA: key(b, 80), vaultB: key(b, 112),
     lpMint: key(b, 144), auth: key(b, 176),
     resA: u64(b, 208), resB: u64(b, 216), shares: u64(b, 224),
+    virtA: u64(b, 232), virtB: u64(b, 240),
   };
 }
 
@@ -61,6 +62,18 @@ export function swapOut(resIn, resOut, amountIn, fee) {
   const after = (amountIn * BigInt(10000 - fee)) / 10000n;
   if (resIn + after === 0n) return 0n;
   return (after * resOut) / (resIn + after);
+}
+
+/** A launch curve's pool: it prices on virtual reserves besides its real ones. */
+export const isCurve = (p) => (p.virtA ?? 0n) > 0n || (p.virtB ?? 0n) > 0n;
+
+/** What a swap through pool `p` pays (A for B if aToB), as the program works it out: on real plus virtual
+ * reserves, and nothing if it would pay out all the pool really holds or more. */
+export function poolSwapOut(p, aToB, amountIn) {
+  const [ri, ro, vi, vo] = aToB ? [p.resA, p.resB, p.virtA ?? 0n, p.virtB ?? 0n] : [p.resB, p.resA, p.virtB ?? 0n, p.virtA ?? 0n];
+  if (ri + vi === 0n || ro + vo === 0n) return 0n;
+  const out = swapOut(ri + vi, ro + vo, amountIn, p.fee);
+  return out < ro ? out : 0n;
 }
 
 /** Shares a first deposit gets (before the 1,000 locked): √(a·b), or √a·√b where a·b does not fit. */
@@ -247,4 +260,66 @@ export function explain(err) {
   if (s.includes('"Custom":1') || s.includes("insufficient")) return "not enough tokens or SOL";
   if (s.includes("InvalidAccountData")) return "the program refused an account (for a new pool: a token with a transfer fee, hook, permanent delegate or other unsupported extension)";
   return s.length > 200 ? s.slice(0, 200) + "…" : s;
+}
+
+// ------------------------------------------------------------------ launches (OpenCurve)
+
+export const METADATA_PROGRAM = new PublicKey("metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s");
+const borshString = (t) => { const b = Buffer.from(t, "utf8"); const l = Buffer.alloc(4); l.writeUInt32LE(b.length); return Buffer.concat([l, b]); };
+
+/** Metaplex CreateMetadataAccountV3: the token's name, symbol and metadata URI, for wallets; immutable. */
+export function createMetadataIx(mint, authorityKey, payer, { name, symbol, uri }) {
+  const [metadata] = PublicKey.findProgramAddressSync([Buffer.from("metadata"), METADATA_PROGRAM.toBuffer(), mint.toBuffer()], METADATA_PROGRAM);
+  const data = Buffer.concat([Buffer.from([33]), borshString(name), borshString(symbol), borshString(uri),
+    Buffer.from([0, 0]), Buffer.from([0, 0, 0]), Buffer.from([0]), Buffer.from([0])]);
+  return new TransactionInstruction({
+    programId: METADATA_PROGRAM, data,
+    keys: [meta(metadata, true), meta(mint, false), meta(authorityKey, false, true), meta(payer, true, true),
+      meta(authorityKey, false), meta(SystemProgram.programId, false)],
+  });
+}
+const mintToIx = (mint, dest, authorityKey, amount) => new TransactionInstruction({
+  programId: TOKEN, data: Buffer.concat([Buffer.from([7]), le64(amount)]), keys: [meta(mint, true), meta(dest, true), meta(authorityKey, false, true)],
+});
+/** SetAuthority: the mint authority set to none, so no more can ever be minted. */
+const revokeMintIx = (mint, authorityKey) => new TransactionInstruction({
+  programId: TOKEN, data: Buffer.from([6, 0, 0]), keys: [meta(mint, true), meta(authorityKey, false, true)],
+});
+
+export function openCurveIx(program, p, creator, creatorA, virtB, amountA) {
+  const ix = openPoolIx(program, p);
+  ix.data = Buffer.concat([Buffer.from([4]), ix.data.subarray(1, 4), le64(virtB), le64(amountA)]);
+  ix.keys[4] = meta(p.vaultA, true); // the supply goes into vault A
+  ix.keys.splice(6, 1); // a curve has no LP mint
+  ix.keys.push(meta(creator, false, true), meta(creatorA, true));
+  return ix;
+}
+
+/** A launch, in one transaction: a new token (supply minted to its creator, named by Metaplex metadata,
+ * minting then revoked for good), and its curve against `quote` (lSOL) with a virtual reserve `virtB`,
+ * the whole supply in it. Returns the transaction, its extra signers, and the pool as it will be. */
+export async function launchTx(connection, program, creator, { name, symbol, uri, supply, decimals, quote, virtB }, priority = 0) {
+  const quoteInfo = await connection.getAccountInfo(quote);
+  if (!quoteInfo) throw new Error("the quote token is missing");
+  const mintKey = Keypair.generate(), poolKey = Keypair.generate();
+  const mint = mintKey.publicKey;
+  const [auth, bump] = authority(program, poolKey.publicKey);
+  const p = {
+    address: poolKey.publicKey, auth, bump, fee: 0, mintA: mint, mintB: quote, progA: TOKEN, progB: quoteInfo.owner,
+    vaultA: ataOf(auth, mint, TOKEN), vaultB: ataOf(auth, quote, quoteInfo.owner), lpMint: PublicKey.default,
+    decA: decimals, decB: quoteInfo.data[44], resA: supply, resB: 0n, shares: 0n, virtA: 0n, virtB,
+  };
+  const [poolRent, mintRent] = await Promise.all([connection.getMinimumBalanceForRentExemption(POOL_SIZE), connection.getMinimumBalanceForRentExemption(82)]);
+  const creatorA = ataOf(creator, mint, TOKEN);
+  const tx = new Transaction().add(...budget(300_000, priority),
+    SystemProgram.createAccount({ fromPubkey: creator, newAccountPubkey: mint, lamports: mintRent, space: 82, programId: TOKEN }),
+    initMintIx(mint, decimals, creator),
+    createAtaIx(creator, creator, mint, TOKEN),
+    mintToIx(mint, creatorA, creator, supply),
+    createMetadataIx(mint, creator, creator, { name, symbol, uri }),
+    revokeMintIx(mint, creator),
+    SystemProgram.createAccount({ fromPubkey: creator, newAccountPubkey: poolKey.publicKey, lamports: poolRent, space: POOL_SIZE, programId: program }),
+    createAtaIx(creator, auth, mint, TOKEN), createAtaIx(creator, auth, quote, p.progB),
+    openCurveIx(program, p, creator, creatorA, virtB, supply));
+  return { tx, signers: [mintKey, poolKey], pool: p };
 }

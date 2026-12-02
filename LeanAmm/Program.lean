@@ -55,7 +55,7 @@ Pool account (256 bytes, owned by the program; created by whoever opens the pool
     3 Withdraw        [3, shares u64, minA u64, minB u64]
                       as Deposit
     4 OpenCurve       [4, bump, fee u16, virtual B u64, amount A u64]
-                      as OpenPool, then creator (S), creator's A (W): a launch. The pool prices as if it
+                      as OpenPool but with no LP mint, then creator (S), creator's A (W): a launch. The pool prices as if it
                       held `virtual B` more of B than it does, and takes `amount A` of A from its creator
                       (the token launched, all of it, as a rule). It has no liquidity to add or withdraw,
                       ever: its curve runs from that first price for good, and pays out no more than it
@@ -253,7 +253,7 @@ def withdrawStep (shares resA resB supply minA minB : UInt64) :
 /-! ## Instructions -/
 
 /-- Opens a pool: its accounts checked, its record written. Returns the accounts a curve needs after. -/
-@[noinline] def openCore (a0 : AccountView) (progId ixPtr : Ptr) : SolanaM (AccountView × AccountView × AccountView × AccountView × AccountView) := do
+@[noinline] def openCore (a0 : AccountView) (progId ixPtr : Ptr) (withLp : Bool) : SolanaM (AccountView × AccountView × AccountView × AccountView × AccountView) := do
   let pool := a0
   AccountView.requireNonDup pool
   let auth ← nextDistinct pool
@@ -261,13 +261,15 @@ def withdrawStep (shares resA resB supply minA minB : UInt64) :
   let mintB ← nextDistinct mintA
   let vaultA ← nextDistinct mintB
   let vaultB ← nextDistinct vaultA
-  let lpMint ← nextDistinct vaultB
+  -- (a curve has no LP mint: no one provides its liquidity)
+  let lpMint ← if withLp then nextDistinct vaultB else pure vaultB
   let sysProg ← nextDistinct lpMint
   let tokenProg ← nextDistinct sysProg
+  let iTok : UInt8 := if withLp then 8 else 7
   let progA0 ← AccountView.nextCursor tokenProg
-  let progA ← tokenProgramAt progA0 8 tokenProg 8 tokenProg
+  let progA ← tokenProgramAt progA0 iTok tokenProg iTok tokenProg
   let progB0 ← AccountView.nextCursor progA0
-  let progB ← tokenProgramAt progB0 8 tokenProg 9 progA
+  let progB ← tokenProgramAt progB0 iTok tokenProg (iTok + 1) progA
   SolanaM.require (← AccountView.isSigner pool) Err.missingRequiredSignature
   SolanaM.require (← AccountView.isWritable pool) Err.invalidAccountData
   SolanaM.require (← pubkeyEq (AccountView.ownerPtr pool) progId) Err.illegalOwner
@@ -285,7 +287,8 @@ def withdrawStep (shares resA resB supply minA minB : UInt64) :
   let decB ← checkMint mintB progB
   checkVault vaultA mintA progA auth
   checkVault vaultB mintB progB auth
-  checkLpMint lpMint tokenProg auth
+  if withLp then
+    checkLpMint lpMint tokenProg auth
   let d := AccountView.dataPtr pool
   storeU64 d offMagic magic
   storeU8 d offBump bump
@@ -296,18 +299,19 @@ def withdrawStep (shares resA resB supply minA minB : UInt64) :
   pubkeyCopy (d + offMintB) (AccountView.keyPtr mintB)
   pubkeyCopy (d + offVaultA) (AccountView.keyPtr vaultA)
   pubkeyCopy (d + offVaultB) (AccountView.keyPtr vaultB)
-  pubkeyCopy (d + offLpMint) (AccountView.keyPtr lpMint)
+  if withLp then
+    pubkeyCopy (d + offLpMint) (AccountView.keyPtr lpMint)
   pubkeyCopy (d + offAuth) (AccountView.keyPtr auth)
   return (progB0, mintA, vaultA, progA, auth)
 
 @[noinline] def openPool (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) : SolanaM Unit := do
   SolanaM.require (ixLen >= 4) Err.invalidInstructionData
-  let _ ← openCore a0 progId ixPtr
+  let _ ← openCore a0 progId ixPtr true
 
 /-- A launch: a pool whose B side has a virtual reserve, funded with `amount A` of A by its creator. -/
 @[noinline] def openCurve (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) : SolanaM Unit := do
   SolanaM.require (ixLen >= 20) Err.invalidInstructionData
-  let (last, mintA, vaultA, progA, _) ← openCore a0 progId ixPtr
+  let (last, mintA, vaultA, progA, _) ← openCore a0 progId ixPtr false
   let creator ← nextDistinct last
   let creatorA ← nextDistinct creator
   SolanaM.require (← AccountView.isSigner creator) Err.missingRequiredSignature
@@ -498,7 +502,7 @@ def entrypoint (input : Ptr) : SolanaM Unit := do
     SolanaM.require (n == 14) Err.notEnoughAccountKeys
     withdraw a0 progId ix.ptr ix.len
   else if op == 4 then
-    SolanaM.require (n == 13) Err.notEnoughAccountKeys
+    SolanaM.require (n == 12) Err.notEnoughAccountKeys
     openCurve a0 progId ix.ptr ix.len
   else
     SolanaM.fail Err.invalidInstructionData

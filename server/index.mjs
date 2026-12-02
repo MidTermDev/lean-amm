@@ -9,11 +9,17 @@
 //   GET  /tokens?q=...   Jupiter's token search, cached for a minute
 //   GET  /volume?start=&end=  swap volume and fees between two unix times, by input mint (raw units),
 //                        from every pool's transactions, indexed as they happen
+//   POST /metadata       a launch's name, symbol, description, image (a data URL) and links (website,
+//                        twitter, telegram): pinned to IPFS through Pinata (PINATA_JWT), else kept on the
+//                        service's volume; answered with the metadata URI its token points at
+//   GET  /m/<id>.json    that metadata (the standard token metadata JSON), and /m/<id>.<ext> its image
 //   GET  /health         ok
 //
 // No dependencies: Node 20's http and fetch.
 
 import http from "node:http";
+import { createHash } from "node:crypto";
+import { mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
 
 const PORT = Number(process.env.PORT || 8080);
 const UPSTREAM = process.env.HELIUS_RPC_URL || process.env.RPC_URL || "https://api.mainnet-beta.solana.com";
@@ -175,6 +181,7 @@ function parsePool(address, b) {
     address, fee: b.readUInt16LE(12), decA: b[9], decB: b[10], mintA: key(16), mintB: key(48), vaultA: key(80), vaultB: key(112),
     lpMint: key(144), auth: key(176), resA: b.readBigUInt64LE(208).toString(), resB: b.readBigUInt64LE(216).toString(),
     shares: b.readBigUInt64LE(224).toString(), bump: b[8],
+    virtA: b.readBigUInt64LE(232).toString(), virtB: b.readBigUInt64LE(240).toString(),
   };
 }
 
@@ -302,6 +309,54 @@ function volume(start, end) {
   return { start, end, swaps: count, volume: vol, fees: fee, indexedThrough: Math.floor(indexedAt / 1000) };
 }
 
+// ------------------------------------------------------------------ launch metadata, on the volume
+
+const DATA = process.env.DATA_DIR || "/data";
+const IMAGES = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif" };
+const TYPES = Object.fromEntries(Object.entries(IMAGES).map(([t, e]) => [e, t]));
+try { mkdirSync(`${DATA}/m`, { recursive: true }); } catch {}
+const posted = new Map();
+
+/** Pins a file to IPFS through Pinata (PINATA_JWT): its gateway URL. */
+async function pin(bytes, filename, type) {
+  const form = new FormData();
+  form.append("file", new Blob([bytes], { type }), filename);
+  const r = await fetch("https://api.pinata.cloud/pinning/pinFileToIPFS", {
+    method: "POST", headers: { Authorization: `Bearer ${process.env.PINATA_JWT.trim()}` }, body: form, signal: AbortSignal.timeout(30000),
+  });
+  if (!r.ok) throw new Error(`IPFS upload failed (${r.status})`);
+  return `https://ipfs.io/ipfs/${(await r.json()).IpfsHash}`;
+}
+
+/** A launch's metadata: its image and the token metadata JSON, pinned to IPFS when PINATA_JWT is set
+ * (else kept on the service's volume). Returns the URI the token's metadata points at. */
+async function storeMetadata(body, base) {
+  const text = (v, n) => String(v ?? "").trim().slice(0, n);
+  const link = (v) => { const u = text(v, 200); return /^https:\/\/[^\s"<>]+$/.test(u) ? u : ""; };
+  const name = text(body.name, 32), symbol = text(body.symbol, 10).replace(/\s/g, "");
+  if (!name || !symbol) throw new Error("a name and a symbol are needed");
+  const m = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=]+)$/.exec(String(body.image || ""));
+  if (!m) throw new Error("an image (png, jpeg, webp or gif) is needed");
+  const bytes = Buffer.from(m[2], "base64");
+  if (bytes.length > 1_000_000) throw new Error("the image is over 1 MB");
+  const ext = IMAGES[m[1]];
+  const id = createHash("sha256").update(name).update("\0").update(symbol).update("\0").update(bytes).update(String(Date.now())).digest("hex").slice(0, 16);
+  const ipfs = !!process.env.PINATA_JWT?.trim();
+  const image = ipfs ? await pin(bytes, `${symbol}.${ext}`, m[1]) : `${base}/m/${id}.${ext}`;
+  const website = link(body.website), twitter = link(body.twitter), telegram = link(body.telegram);
+  const json = {
+    name, symbol, description: text(body.description, 500), image,
+    ...(website && { external_url: website }), ...(twitter && { twitter }), ...(telegram && { telegram }), ...(website && { website }),
+    extensions: Object.fromEntries([["twitter", twitter], ["telegram", telegram], ["website", website]].filter(([, v]) => v)),
+    properties: { files: [{ uri: image, type: m[1] }], category: "image" },
+    createdOn: "https://amm.leanclient.app",
+  };
+  if (ipfs) return { uri: await pin(Buffer.from(JSON.stringify(json)), `${symbol}.json`, "application/json"), image };
+  writeFileSync(`${DATA}/m/${id}.${ext}`, bytes);
+  writeFileSync(`${DATA}/m/${id}.json`, JSON.stringify(json));
+  return { uri: `${base}/m/${id}.json`, image };
+}
+
 // ------------------------------------------------------------------ the server
 
 function cors(req, res) {
@@ -341,6 +396,27 @@ const server = http.createServer(async (req, res) => {
       keepIndexing();
       if (indexedAt / 1000 < end) return send(res, 503, { error: "not indexed that far yet", indexedThrough: Math.floor(indexedAt / 1000) });
       return send(res, 200, volume(start, end), "application/json", "public, max-age=60");
+    }
+    if (url.pathname === "/metadata" && req.method === "POST") {
+      const now = Date.now(), r0 = posted.get(ip) || [];
+      const recentPosts = r0.filter((t) => now - t < 600000);
+      if (recentPosts.length >= 10) return send(res, 429, { error: "too many launches from here: wait a few minutes" });
+      let raw = "";
+      for await (const chunk of req) { raw += chunk; if (raw.length > 1_500_000) return send(res, 413, { error: "too large" }); }
+      let body = null;
+      try { body = JSON.parse(raw); } catch { return send(res, 400, { error: "JSON, please" }); }
+      try {
+        const out = await storeMetadata(body, `https://${req.headers.host}`);
+        posted.set(ip, [...recentPosts, now]);
+        return send(res, 200, out);
+      } catch (e) { return send(res, 400, { error: e.message }); }
+    }
+    const mm = /^\/m\/([0-9a-f]{16})\.(json|png|jpg|webp|gif)$/.exec(url.pathname);
+    if (mm && req.method === "GET") {
+      const file = `${DATA}/m/${mm[1]}.${mm[2]}`;
+      if (!existsSync(file)) return send(res, 404, { error: "not found" });
+      res.writeHead(200, { "Content-Type": mm[2] === "json" ? "application/json" : TYPES[mm[2]], "Cache-Control": "public, max-age=31536000, immutable", "Access-Control-Allow-Origin": "*", "X-Content-Type-Options": "nosniff" });
+      return res.end(readFileSync(file));
     }
     if (url.pathname === "/rpc" && req.method === "POST") {
       let raw = "";
