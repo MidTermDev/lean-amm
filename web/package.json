@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "esbuild src/app.js --bundle --minify --format=esm --target=es2020 --outfile=app.js --define:process.env.NODE_ENV='\"production\"' --define:global=globalThis && rm -rf dist && mkdir dist && cp index.html config.js theme.js logo.svg app.js dist/"
+    "build": "esbuild src/app.js --bundle --minify --format=esm --target=es2020 --outfile=app.js --define:process.env.NODE_ENV='\"production\"' --define:global=globalThis && rm -rf dist && mkdir dist && cp index.html config.js theme.js logo.svg app.js lsol.json lsol.png dist/"
   },
   "dependencies": {
     "@solana/web3.js": "1.98.4",

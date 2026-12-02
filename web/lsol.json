@@ -1,0 +1,7 @@
+{
+  "name": "Lean Staked SOL",
+  "symbol": "lSOL",
+  "description": "SOL staked with the Lean validator, a Solana validator written in Lean. lSOL rises against SOL as staking rewards accrue, and is redeemable for SOL at the pool's rate. It is the quote token of launches on Lean AMM, a 0% platform fee exchange.",
+  "image": "https://amm.leanclient.app/lsol.png",
+  "external_url": "https://amm.leanclient.app"
+}
