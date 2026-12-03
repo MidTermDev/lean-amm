@@ -13,6 +13,7 @@
 //                        twitter, telegram): pinned to IPFS through Pinata (PINATA_JWT), else kept on the
 //                        service's volume; answered with the metadata URI its token points at
 //   GET  /m/<id>.json    that metadata (the standard token metadata JSON), and /m/<id>.<ext> its image
+//   GET  /chart?pool=&interval=  a pool's price (B per A) as candles; GET /trades?pool=  its latest trades
 //   GET  /health         ok
 //
 // No dependencies: Node 20's http and fetch.
@@ -290,17 +291,27 @@ async function call(method, params) {
   }
 }
 
-function swapsOf(tx, fees) {
+/** The swaps of the program in a transaction: when, which pool, the mint and amount in, and, read from the
+ * vaults' balances after it, the amount out, the trader, and the pool's two reserves right after. */
+function swapsOf(tx, fees, sig = "") {
   const m = tx.transaction.message;
   const keys = [...m.accountKeys, ...(tx.meta?.loadedAddresses?.writable ?? []), ...(tx.meta?.loadedAddresses?.readonly ?? [])];
   const ixs = [...m.instructions, ...(tx.meta?.innerInstructions ?? []).flatMap((i) => i.instructions)];
+  const bal = (list, k) => { const e = (list || []).find((b) => keys[b.accountIndex] === k); return e ? BigInt(e.uiTokenAmount.amount) : null; };
   const out = [];
   for (const ix of ixs) {
     if (keys[ix.programIdIndex] !== PROGRAM) continue;
     const data = Buffer.from(decode58Any(ix.data));
     if (data.length < 18 || data[0] !== 2) continue;
-    const pool = keys[ix.accounts[1]];
-    out.push({ t: tx.blockTime, pool, mint: keys[ix.accounts[3]], amount: data.readBigUInt64LE(2), fee: fees.get(pool) ?? 0 });
+    const pool = keys[ix.accounts[1]], f = fees.get(pool) || {};
+    const vaultIn = keys[ix.accounts[5]], vaultOut = keys[ix.accounts[6]];
+    const preOut = bal(tx.meta?.preTokenBalances, vaultOut), postOut = bal(tx.meta?.postTokenBalances, vaultOut), postIn = bal(tx.meta?.postTokenBalances, vaultIn);
+    const mint = keys[ix.accounts[3]], aIn = mint === f.mintA;
+    out.push({
+      t: tx.blockTime, sig, pool, mint, amount: data.readBigUInt64LE(2), fee: f.fee ?? 0, user: keys[ix.accounts[0]],
+      out: preOut != null && postOut != null ? preOut - postOut : null,
+      resA: aIn ? postIn : postOut, resB: aIn ? postOut : postIn,
+    });
   }
   return out;
 }
@@ -314,8 +325,9 @@ function decode58Any(s) {
 }
 
 async function indexSwaps() {
-  const r = await call("getProgramAccounts", [PROGRAM, { encoding: "base64", dataSlice: { offset: 12, length: 2 }, filters: [{ dataSize: POOL_SIZE }, { memcmp: { offset: 0, bytes: "DkvLjahoKdr" } }] }]);
-  const fees = new Map(r.map((a) => [a.pubkey, Buffer.from(a.account.data[0], "base64").readUInt16LE(0)]));
+  const r = await call("getProgramAccounts", [PROGRAM, { encoding: "base64", dataSlice: { offset: 12, length: 36 }, filters: [{ dataSize: POOL_SIZE }, { memcmp: { offset: 0, bytes: "DkvLjahoKdr" } }] }]);
+  // each pool's fee and mint A (bytes 12..14 and 16..48)
+  const fees = new Map(r.map((a) => { const b = Buffer.from(a.account.data[0], "base64"); return [a.pubkey, { fee: b.readUInt16LE(0), mintA: encode58(b.subarray(4, 36)) }]; }));
   for (const pool of fees.keys()) {
     const stop = newest.get(pool);
     let before, first = null;
@@ -327,7 +339,7 @@ async function indexSwaps() {
       for (let i = 0; i < todo.length; i += CONCURRENCY) {
         await Promise.all(todo.slice(i, i + CONCURRENCY).map(async (s) => {
           const tx = await call("getTransaction", [s.signature, { encoding: "json", maxSupportedTransactionVersion: 1, commitment: "confirmed" }]);
-          swaps.set(s.signature, tx && !tx.meta?.err ? swapsOf(tx, fees) : []);
+          swaps.set(s.signature, tx && !tx.meta?.err ? swapsOf(tx, fees, s.signature) : []);
         }));
       }
       if (sigs.length < 1000) break;
@@ -344,6 +356,20 @@ function keepIndexing() {
 setInterval(keepIndexing, 60000);
 keepIndexing();
 
+
+/** A pool's price history as candles: B per A after each swap (real plus virtual reserves), bucketed. */
+function candles(pool, virtA, virtB, seconds, since) {
+  const list = [...swaps.values()].flat().filter((x) => x.pool === pool && x.resA != null && x.resB != null && x.t >= since).sort((a, b) => a.t - b.t);
+  const out = [];
+  for (const x of list) {
+    const price = Number(x.resB + virtB) / Number(x.resA + virtA);
+    const at = Math.floor(x.t / seconds) * seconds;
+    const last = out[out.length - 1];
+    if (last && last.time === at) { last.high = Math.max(last.high, price); last.low = Math.min(last.low, price); last.close = price; last.trades++; }
+    else out.push({ time: at, open: last ? last.close : price, high: Math.max(price, last ? last.close : price), low: Math.min(price, last ? last.close : price), close: price, trades: 1 });
+  }
+  return out;
+}
 /** Volume and fees between two unix times, by input mint, in raw units. */
 function volume(start, end) {
   const vol = {}, fee = {};
@@ -466,6 +492,25 @@ const server = http.createServer(async (req, res) => {
       if (!existsSync(file)) return send(res, 404, { error: "not found" });
       res.writeHead(200, { "Content-Type": mm[2] === "json" ? "application/json" : TYPES[mm[2]], "Cache-Control": "public, max-age=31536000, immutable", "Access-Control-Allow-Origin": "*", "X-Content-Type-Options": "nosniff" });
       return res.end(readFileSync(file));
+    }
+    if ((url.pathname === "/chart" || url.pathname === "/trades") && req.method === "GET") {
+      const pool = String(url.searchParams.get("pool") || "");
+      if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(pool)) return send(res, 400, { error: "pool=<address>" });
+      const info = JSON.parse(await poolsBody()).pools.find((p) => p.address === pool);
+      if (!info) return send(res, 404, { error: "no such pool" });
+      const virtA = BigInt(info.virtA || 0), virtB = BigInt(info.virtB || 0);
+      if (url.pathname === "/trades") {
+        const limit = Math.min(200, Number(url.searchParams.get("limit")) || 50);
+        const list = [...swaps.values()].flat().filter((x) => x.pool === pool).sort((a, b) => b.t - a.t).slice(0, limit)
+          .map((x) => ({ t: x.t, sig: x.sig, user: x.user, side: x.mint === info.mintB ? "buy" : "sell", in: x.amount.toString(), out: x.out?.toString() ?? null,
+            price: x.resA != null ? Number(x.resB + virtB) / Number(x.resA + virtA) : null }));
+        return send(res, 200, { pool, trades: list, indexedThrough: Math.floor(indexedAt / 1000) }, "application/json", "public, max-age=5");
+      }
+      const seconds = Math.max(60, Math.min(86400, Number(url.searchParams.get("interval")) || 300));
+      const since = Number(url.searchParams.get("since")) || 0;
+      // the first price, for a launch: its virtual reserve over the supply it began with
+      const first = virtB > 0n ? { time: info.created || null, price: Number(virtB) / (Number(BigInt(info.resB) + virtB) * Number(info.resA) / Number(virtB)) } : null;
+      return send(res, 200, { pool, interval: seconds, first, candles: candles(pool, virtA, virtB, seconds, since), indexedThrough: Math.floor(indexedAt / 1000) }, "application/json", "public, max-age=10");
     }
     if (url.pathname === "/rpc" && req.method === "POST") {
       let raw = "";

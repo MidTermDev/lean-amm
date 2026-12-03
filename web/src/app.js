@@ -7,6 +7,7 @@ import { getWallets } from "@wallet-standard/app";
 import * as amm from "./amm.js";
 import * as tokens from "./tokens.js";
 import * as sp from "./stakepool.js";
+import { createChart, CrosshairMode } from "lightweight-charts";
 import { pickToken, setUpPicker, icon, guardIcons } from "./picker.js";
 
 globalThis.Buffer = globalThis.Buffer || Buffer;
@@ -522,9 +523,13 @@ function render() { renderSwap(); renderPools(); renderManage(); renderOpen(); r
 // ------------------------------------------------------------------ views (#swap, #pools, #create)
 
 function showView() {
-  const views = ["swap", "stake", "launch", "pools", "create"];
-  const v = views.includes(location.hash.slice(1)) ? location.hash.slice(1) : /\/stake\/?$/.test(location.pathname) ? "stake" : "swap";
+  const views = ["swap", "token", "stake", "launch", "pools", "create"];
+  const tParam = new URLSearchParams(location.search).get("t");
+  let v = views.includes(location.hash.slice(1)) ? location.hash.slice(1) : /\/stake\/?$/.test(location.pathname) ? "stake" : tParam ? "token" : "swap";
+  if (v === "token" && !tParam) v = "launch";
   for (const id of views) $("view-" + id).hidden = id !== v;
+  placeSwapCard(v === "token");
+  if (v === "token") openToken(tParam);
   for (const a of document.querySelectorAll(".tabs a")) a.toggleAttribute("aria-current", a.dataset.view === v), a.dataset.view === v && a.setAttribute("aria-current", "page");
   if (v === "create" && !open.infoA) refreshOpenMints().then(renderOpen);
   scrollTo({ top: 0 });
@@ -655,7 +660,8 @@ $("poolList").onclick = (e) => {
   const b = e.target.closest("button"); if (!b) return;
   if (b.dataset.swap) {
     const p = pools[Number(b.dataset.swap)];
-    if (amm.isCurve(p)) { sel.from = SOL; sel.to = key(p.mintA); } else { sel.from = key(p.mintA); sel.to = key(p.mintB); }
+    if (amm.isCurve(p)) { goToken(key(p.mintA)); return; }
+    sel.from = key(p.mintA); sel.to = key(p.mintB);
     location.hash = "#swap"; renderSwap();
   }
   if (b.dataset.manage) openManage(Number(b.dataset.manage), lpHeld(pools[Number(b.dataset.manage)]) > 0n ? "dep" : "dep");
@@ -842,16 +848,197 @@ function renderFeed() {
 }
 for (const id of ["launchFeed", "stripFeed"]) $(id).onclick = (e) => {
   const b = e.target.closest("[data-trade]"); if (!b) return;
-  sel.from = SOL; sel.to = b.dataset.trade; $("swapIn").value = "";
-  history.replaceState(null, "", `?t=${b.dataset.trade}#swap`); location.hash = "#swap"; renderSwap(); scrollTo({ top: 0 });
+  goToken(b.dataset.trade);
 };
 $("lfNew").onclick = () => { feed.sort = "new"; renderFeed(); };
 $("lfTop").onclick = () => { feed.sort = "top"; renderFeed(); };
 // a shared link to a token: ?t=<mint> opens the swap from SOL to it
 {
   const t = new URLSearchParams(location.search).get("t");
-  if (t && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(t)) { sel.from = SOL; sel.to = t; loadedOnce = true; tokens.lookup([t]).then(renderSwap).catch(() => {}); }
+  if (t && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(t)) { sel.from = SOL; sel.to = t; loadedOnce = true; }
 }
+
+
+// ------------------------------------------------------------------ token pages (?t=<mint>#token)
+
+const tk = { mint: null, kind: "mcap", interval: 300, chart: null, series: null, meta: new Map(), candles: [], timer: null };
+const swapHome = { parent: null, next: null };
+/** The swap card lives under the swap tab; on a token page it moves beside the chart. */
+function placeSwapCard(onToken) {
+  const card = document.querySelector(".card.swap");
+  if (!swapHome.parent) { swapHome.parent = card.parentNode; swapHome.next = card.nextSibling; }
+  if (onToken && card.parentNode !== $("tokenSwapSlot")) $("tokenSwapSlot").append(card);
+  if (!onToken && card.parentNode !== swapHome.parent) swapHome.parent.insertBefore(card, swapHome.next);
+}
+function goToken(mint) {
+  history.pushState(null, "", `?t=${mint}#token`);
+  showView();
+}
+addEventListener("popstate", showView);
+const tokenPool = (mint) => pools.filter((p) => key(p.mintA) === mint || key(p.mintB) === mint)
+  .sort((a, b) => Number(amm.isCurve(b)) - Number(amm.isCurve(a)) || (b.tvl || 0) - (a.tvl || 0))[0];
+const lsolUsd = () => tokens.info(LSOL).usd || (tokens.info(SOL).usd && stakePool ? tokens.info(SOL).usd * sp.rate(stakePool) : null);
+
+/** The token's Metaplex metadata: its URI's JSON (description, links), read once. */
+async function tokenMeta(mint) {
+  if (tk.meta.has(mint)) return tk.meta.get(mint);
+  let meta = {};
+  try {
+    const [md] = PublicKey.findProgramAddressSync([Buffer.from("metadata"), amm.METADATA_PROGRAM.toBuffer(), new PublicKey(mint).toBuffer()], amm.METADATA_PROGRAM);
+    const acc = await connection.getAccountInfo(md);
+    if (acc) {
+      const b = acc.data; let o = 65;
+      const str = () => { const n = b.readUInt32LE(o); const t = b.subarray(o + 4, o + 4 + n).toString("utf8").replace(/\0+$/, ""); o += 4 + n; return t; };
+      const name = str(), symbol = str(), uri = str();
+      meta = { name, symbol, uri };
+      if (/^https:\/\//.test(uri)) {
+        const j = await (await fetch(uri.replace("https://ipfs.io/ipfs/", "https://gateway.pinata.cloud/ipfs/"), { signal: AbortSignal.timeout(8000) })).json();
+        meta = { ...meta, ...j };
+      }
+    }
+  } catch {}
+  tk.meta.set(mint, meta);
+  return meta;
+}
+
+function setTradeSide(buy) {
+  if (!tk.mint) return;
+  if (buy) { sel.from = SOL; sel.to = tk.mint; } else { sel.from = tk.mint; sel.to = SOL; }
+  $("tkBuy").setAttribute("aria-pressed", buy); $("tkSell").setAttribute("aria-pressed", !buy);
+  $("swapIn").value = ""; renderSwap();
+}
+$("tkBuy").onclick = () => setTradeSide(true);
+$("tkSell").onclick = () => setTradeSide(false);
+
+async function openToken(mint) {
+  if (!mint) return;
+  const first = tk.mint !== mint;
+  tk.mint = mint;
+  if (first) { setTradeSide(true); tk.candles = []; if (tk.series) tk.series.setData([]); $("tkTradeRows").innerHTML = `<tr><td colspan="6" style="color:var(--ink-3)">Loading…</td></tr>`; scrollTo({ top: 0 }); }
+  await tokens.lookup([mint]).catch(() => {});
+  renderTokenHead();
+  tokenMeta(mint).then(() => renderTokenHead());
+  await refreshToken();
+  clearInterval(tk.timer);
+  tk.timer = setInterval(() => { if (!$("view-token").hidden && document.visibilityState === "visible") refreshToken(); }, 15000);
+}
+
+function renderTokenHead() {
+  const mint = tk.mint, t = tokens.info(mint), m = tk.meta.get(mint) || {}, p = tokenPool(mint);
+  const sym_ = t.symbol || m.symbol || tokens.short(mint), name = t.name || m.name || "";
+  const img = t.icon || m.image;
+  const c = p ? curveState(p) : null, progress = p?.progress ?? c?.progress;
+  const links = [["website", m.website || m.external_url, "Website"], ["twitter", m.twitter || m.extensions?.twitter, "X"], ["telegram", m.telegram || m.extensions?.telegram, "Telegram"]]
+    .filter(([, u]) => u && /^https:\/\//.test(u)).map(([, u, l]) => `<a href="${esc(u)}" target="_blank" rel="noopener">${l} ↗</a>`).join("");
+  $("tkHead").innerHTML = `${img ? `<img alt="" src="${esc(img)}" referrerpolicy="no-referrer">` : `<span class="ph">${esc(sym_.slice(0, 1))}</span>`}
+    <div style="min-width:0"><h1>${esc(name || sym_)} ${p && amm.isCurve(p) ? `<span class="badge-l${progress >= 1 ? " done" : ""}">${progress >= 1 ? "bonded" : "launch"}</span>` : ""}</h1>
+      <div class="sub2"><b style="color:var(--on)">${esc(sym_)}</b>${links}<a href="${solscan("token", mint)}" target="_blank" rel="noopener">Solscan ↗</a>
+      <button type="button" class="copyaddr" id="tkCopy" title="Copy the mint address">${tokens.short(mint)} ⧉</button></div></div>`;
+  const im = $("tkHead").querySelector("img"); if (im) im.onerror = () => { im.outerHTML = `<span class="ph">${esc(sym_.slice(0, 1))}</span>`; };
+  $("tkCopy").onclick = async () => { try { await navigator.clipboard.writeText(mint); $("tkCopy").textContent = "Copied"; } catch { $("tkCopy").textContent = mint; } };
+  const desc = m.description;
+  $("tkAbout").hidden = !desc;
+  if (desc) $("tkAbout").innerHTML = `<h3>About</h3><p style="margin:0;color:var(--ink-2);white-space:pre-wrap;overflow-wrap:anywhere">${esc(desc)}</p>`;
+  document.title = `${sym_} · Lean AMM`;
+}
+
+/** USD per whole token, from a price in B (lSOL) per A's smallest unit. */
+const toUsd = (p, priceRaw) => { const u = lsolUsd(); return u ? priceRaw * 10 ** (p.decA - p.decB) * u : null; };
+const usdFmt = (x) => (x == null ? "–" : x >= 1 ? "$" + x.toLocaleString("en-US", { maximumFractionDigits: 2 }) : "$" + x.toPrecision(3));
+
+async function refreshToken() {
+  const mint = tk.mint, p = tokenPool(mint);
+  if (!p) { $("chart").innerHTML = `<div class="chart-empty">No pool trades this token here yet.</div>`; return; }
+  const aIsToken = key(p.mintA) === mint;
+  const c = curveState(p);
+  const supplyWhole = c ? c.supply / 10 ** p.decA : null;
+  const [chart, trades] = await Promise.all([
+    fetch(`${API}/chart?pool=${p.address.toBase58()}&interval=${tk.interval}`).then((r) => r.json()).catch(() => null),
+    fetch(`${API}/trades?pool=${p.address.toBase58()}&limit=40`).then((r) => r.json()).catch(() => null),
+  ]);
+  // price now, from the pool as it stands
+  const eb = Number(p.resB + (p.virtB ?? 0n)), ea = Number(p.resA + (p.virtA ?? 0n));
+  const nowRaw = aIsToken ? eb / ea : ea / eb;
+  const nowUsd = aIsToken ? toUsd(p, nowRaw) : null;
+  // the newest price: the last trade's, if it is newer than the pool as last read
+  const lastTrade = trades?.trades?.[0];
+  const pxRaw = lastTrade?.price != null && aIsToken ? lastTrade.price : nowRaw;
+  const pxUsd = aIsToken ? toUsd(p, pxRaw) : null;
+  const mcap = pxUsd && supplyWhole ? pxUsd * supplyWhole : p.mcap;
+  $("tkMcap").textContent = mcap ? dollars(mcap) : "–";
+  $("tkPx").textContent = usdFmt(pxUsd ?? nowUsd);
+  $("tkLiq").textContent = `${num(Number(key(p.mintB) === LSOL ? p.resB : p.resA) / 1e9)}`;
+  $("tkTrades").textContent = p.trades24h ?? "–";
+  // bonding progress
+  if (amm.isCurve(p)) {
+    const prog = p.progress ?? c?.progress ?? 0;
+    const need = (Math.sqrt(7) - 1) * Number(p.virtB) / 1e9;
+    $("tkBond").hidden = false;
+    $("tkBond").innerHTML = `<div class="row3" style="display:flex;justify-content:space-between"><h3 style="margin:0">${prog >= 1 ? "Bonded" : "Bonding curve"}</h3><b>${(Math.min(1, prog) * 100).toFixed(1)}%</b></div>
+      <div class="bar"><span class="${prog >= 1 ? "done" : ""}" style="width:${Math.min(100, prog * 100).toFixed(1)}%"></span></div>
+      <div style="font-size:13px;color:var(--ink-3)">${prog >= 1 ? "Past $35,000: the curve carries on, its liquidity locked for good." : `${num(Number(p.resB) / 1e9)} of ${num(need)} lSOL in · bonded at a $35,000 market cap, with 62% of the supply sold. Liquidity is locked for good.`}</div>`;
+  } else $("tkBond").hidden = true;
+  // chart
+  if (chart && chart.candles) {
+    const scale = (raw) => { const u = toUsd(p, aIsToken ? raw : 1 / raw); return u == null ? null : tk.kind === "mcap" && supplyWhole ? u * supplyWhole : u; };
+    let data = chart.candles.map((k) => ({ time: k.time, open: scale(k.open), high: scale(Math.max(k.high, k.low)), low: scale(Math.min(k.high, k.low)), close: scale(k.close) }));
+    if (!aIsToken) data = data.map((d) => ({ ...d, high: Math.max(d.high, d.low), low: Math.min(d.high, d.low) }));
+    if (chart.first && chart.first.time && (!data.length || data[0].time > chart.first.time)) {
+      const f = scale(chart.first.price), at = Math.floor(chart.first.time / tk.interval) * tk.interval;
+      if (!data.length || data[0].time > at) data.unshift({ time: at, open: f, high: f, low: f, close: f });
+    }
+    data = data.filter((d) => d.close != null);
+    drawChart(data);
+    const firstPx = data[0]?.open, lastPx = data[data.length - 1]?.close;
+    const ch = firstPx && lastPx ? lastPx / firstPx - 1 : null;
+    $("tkPrice").textContent = tk.kind === "mcap" ? (mcap ? dollars(mcap) : "–") : usdFmt(pxUsd ?? nowUsd);
+    $("tkChange").innerHTML = ch == null ? "&nbsp;" : `<span class="${ch >= 0 ? "good" : "bad"}">${ch >= 0 ? "+" : ""}${(ch * 100).toFixed(1)}%</span> <span style="color:var(--ink-3)">since launch</span>`;
+  }
+  // trades
+  if (trades && trades.trades) {
+    const dec = p.decA;
+    $("tkTradeRows").innerHTML = trades.trades.length ? trades.trades.map((x) => {
+      const buy = x.side === "buy";
+      const lsol = buy ? x.in : x.out, toks = buy ? x.out : x.in;
+      return `<tr><td>${ago(x.t)}</td><td class="${buy ? "buy" : "sell"}">${buy ? "Buy" : "Sell"}</td>
+        <td class="r">${lsol ? num(Number(lsol) / 1e9) : "–"}</td><td class="r">${toks ? num(Number(toks) / 10 ** dec) : "–"}</td>
+        <td class="r"><a href="${solscan("account", x.user)}" target="_blank" rel="noopener">${tokens.short(x.user)}</a></td>
+        <td class="r"><a href="${solscan("tx", x.sig)}" target="_blank" rel="noopener">${x.sig ? x.sig.slice(0, 6) + "…" : ""}</a></td></tr>`;
+    }).join("") : `<tr><td colspan="6" style="color:var(--ink-3)">No trades yet: be the first.</td></tr>`;
+  }
+}
+
+function chartColors() {
+  const cs = getComputedStyle(document.documentElement);
+  const v = (n) => cs.getPropertyValue(n).trim();
+  return { bg: v("--paper"), text: v("--ink-3"), grid: v("--paper-2"), up: v("--ok") || "#00a86b", down: v("--bad") || "#e5484d", line: v("--paper-3") };
+}
+function drawChart(data) {
+  const el = $("chart");
+  if (!data.length) { tk.chart?.remove(); tk.chart = null; tk.series = null; el.innerHTML = `<div class="chart-empty">No trades yet. The chart starts with the first one.</div>`; return; }
+  if (!tk.chart) {
+    el.innerHTML = "";
+    const c = chartColors();
+    tk.chart = createChart(el, {
+      autoSize: true, height: 380,
+      layout: { background: { color: c.bg }, textColor: c.text, fontFamily: "Instrument Sans, system-ui, sans-serif" },
+      grid: { vertLines: { color: c.grid }, horzLines: { color: c.grid } },
+      rightPriceScale: { borderColor: c.line }, timeScale: { borderColor: c.line, timeVisible: true, secondsVisible: false },
+      crosshair: { mode: CrosshairMode.Normal },
+    });
+    tk.series = tk.chart.addCandlestickSeries({
+      upColor: c.up, downColor: c.down, borderUpColor: c.up, borderDownColor: c.down, wickUpColor: c.up, wickDownColor: c.down,
+      priceFormat: { type: "custom", formatter: (x) => (x >= 1000 ? "$" + (x >= 1e6 ? (x / 1e6).toFixed(2) + "M" : (x / 1e3).toFixed(1) + "K") : x >= 1 ? "$" + x.toFixed(2) : "$" + x.toPrecision(3)), minMove: 1e-12 },
+    });
+  }
+  tk.series.setData(data);
+  tk.chart.timeScale().fitContent();
+}
+// a new theme: the chart is drawn again in its colours
+new MutationObserver(() => { if (tk.chart) { tk.chart.remove(); tk.chart = null; tk.series = null; if (tk.mint && !$("view-token").hidden) refreshToken(); } }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+$("ckMcap").onclick = () => { tk.kind = "mcap"; $("ckMcap").setAttribute("aria-pressed", true); $("ckPrice").setAttribute("aria-pressed", false); refreshToken(); };
+$("ckPrice").onclick = () => { tk.kind = "price"; $("ckMcap").setAttribute("aria-pressed", false); $("ckPrice").setAttribute("aria-pressed", true); refreshToken(); };
+$("ckInt").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; tk.interval = Number(b.dataset.i); for (const x of $("ckInt").querySelectorAll("button")) x.setAttribute("aria-pressed", x === b); refreshToken(); };
 
 // ------------------------------------------------------------------ launches
 
@@ -963,8 +1150,8 @@ $("lGo").onclick = async () => {
   launchImage = null;
   for (const id of ["lName", "lSymbol", "lDesc", "lWeb", "lX", "lTg", "lBuy"]) $(id).value = "";
   $("lPreview").outerHTML = `<span class="ph" id="lPreview">+</span>`;
-  sel.from = SOL; sel.to = mint; location.hash = "#swap"; render();
-  toast(`${f.symbol} is live`, "Its market is open: share the page.", "ok");
+  render(); goToken(mint);
+  toast(`${f.symbol} is live`, "Its market is open: share this page.", "ok");
 };
 let launched = null;
 
