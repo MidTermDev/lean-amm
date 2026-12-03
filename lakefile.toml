@@ -9,3 +9,8 @@ rev = "0b534f9df7dbb53c39579a1c89f827b26ae20e42"
 
 [[lean_lib]]
 name = "LeanAmm"
+
+# The Lean source run on a compiled program's input (scripts/refine.sh)
+[[lean_exe]]
+name = "refine"
+root = "Refine"

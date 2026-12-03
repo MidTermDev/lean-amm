@@ -62,6 +62,58 @@ struct Chain {
     program: Address,
 }
 
+// With CAPTURE_DIR set, each AMM instruction sent alone is written there as the accounts it starts from, its
+// accounts and its data (an InstrFixture of firedancer-io/test-vectors, input only), for comparing the
+// compiled program with its Lean source (lean-amm's refine check).
+fn varint(out: &mut Vec<u8>, mut v: u64) {
+    while v >= 0x80 { out.push((v as u8) | 0x80); v >>= 7; }
+    out.push(v as u8);
+}
+fn field_bytes(out: &mut Vec<u8>, n: u64, b: &[u8]) { varint(out, n << 3 | 2); varint(out, b.len() as u64); out.extend_from_slice(b); }
+fn field_int(out: &mut Vec<u8>, n: u64, v: u64) { varint(out, n << 3); varint(out, v); }
+
+fn capture(svm: &LiteSVM, ix: &Instruction, payer: &Address) {
+    let Ok(dir) = std::env::var("CAPTURE_DIR") else { return };
+    let mut keys: Vec<Address> = Vec::new();
+    let mut add = |k: Address, keys: &mut Vec<Address>| if !keys.contains(&k) { keys.push(k) };
+    add(*payer, &mut keys);
+    for m in &ix.accounts { add(m.pubkey, &mut keys); }
+    add(ix.program_id, &mut keys);
+    // a program of the upgradeable loader comes with its data account
+    let loader3 = Address::from_str_const("BPFLoaderUpgradeab1e11111111111111111111111");
+    for k in keys.clone() {
+        if let Some(a) = svm.get_account(&k) {
+            if a.owner == loader3 && a.data.len() >= 36 { add(Address::try_from(&a.data[4..36]).unwrap(), &mut keys); }
+        }
+    }
+    let mut input = Vec::new();
+    field_bytes(&mut input, 1, ix.program_id.as_ref());
+    for k in &keys {
+        let a = svm.get_account(k).unwrap_or_default();
+        let mut acc = Vec::new();
+        field_bytes(&mut acc, 1, k.as_ref());
+        field_int(&mut acc, 2, a.lamports);
+        field_int(&mut acc, 4, a.executable as u64);
+        field_bytes(&mut acc, 6, a.owner.as_ref());
+        field_bytes(&mut acc, 9, &a.data);
+        field_bytes(&mut input, 3, &acc);
+    }
+    for m in &ix.accounts {
+        let mut im = Vec::new();
+        field_int(&mut im, 1, keys.iter().position(|k| *k == m.pubkey).unwrap() as u64);
+        field_int(&mut im, 2, m.is_writable as u64);
+        field_int(&mut im, 3, (m.is_signer || m.pubkey == *payer) as u64);
+        field_bytes(&mut input, 4, &im);
+    }
+    field_bytes(&mut input, 5, &ix.data);
+    field_int(&mut input, 6, 1_400_000);
+    let mut fixture = Vec::new();
+    field_bytes(&mut fixture, 2, &input);
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    std::fs::write(format!("{dir}/{n:05}-op{}.fix", ix.data.first().copied().unwrap_or(255)), fixture).unwrap();
+}
+
 impl Chain {
     fn new(so: &[u8]) -> Chain {
         let mut svm = LiteSVM::new();
@@ -73,6 +125,9 @@ impl Chain {
     }
 
     fn send(&mut self, ixs: &[Instruction], signers: &[&Keypair]) -> Result<u64, String> {
+        if ixs.len() == 1 && ixs[0].program_id == self.program {
+            capture(&self.svm, &ixs[0], &self.payer.pubkey());
+        }
         self.svm.expire_blockhash();
         let msg = Message::new(ixs, Some(&self.payer.pubkey()));
         let mut all: Vec<&Keypair> = vec![&self.payer];

@@ -1,6 +1,8 @@
 # make          the program: build/lean_amm.so (needs Lean 4.36: lean-toolchain)
 # make test     run it in LiteSVM (Agave's runtime) against every check in tests/
 # make proofs   what each theorem of LeanAmm.Math rests on
+# make refine IMAGE=<leanClient>/build/image   the compiled program against its Lean source, on every input
+#               the tests give it and on mutations of them: same exit, same bytes left (scripts/refine.sh)
 # make web      the market page's bundle, web/app.js
 # make onchain PROGRAM=<address> [URL=…]   is that program this build, the one the proofs are about?
 # make verify-image   the image solana-verify builds it in (verify/Dockerfile)
@@ -18,6 +20,14 @@ test: build/lean_amm.so
 proofs:
 	$(LAKE) env lean scripts/Axioms.lean
 
+refine: build/lean_amm.so
+	$(LAKE) build refine
+	rm -rf build/refine && mkdir -p build/refine/cases
+	CAPTURE_DIR=$(CURDIR)/build/refine/cases cargo run --release --manifest-path tests/Cargo.toml > /dev/null
+	node scripts/refine-mutate.mjs build/refine/cases build/refine/mutated 2 1
+	scripts/refine.sh build/refine/cases $(IMAGE)
+	scripts/refine.sh build/refine/mutated $(IMAGE)
+
 onchain: build/lean_amm.so
 	$(LAKE) build
 	scripts/onchain.sh $(PROGRAM) $(or $(URL),mainnet-beta)
@@ -28,4 +38,4 @@ verify-image:
 web:
 	cd web && npm ci && npm run build
 
-.PHONY: test proofs onchain verify-image web
+.PHONY: test proofs refine onchain verify-image web
