@@ -136,6 +136,12 @@ const tvlOf = (p) => [[p.mintA, p.resA, p.decA], [p.mintB, p.resB, p.decB]]
   .reduce((v, [m, r, d]) => { const t = tokens.info(m); return v + (t.verified && t.usd ? (Number(r) / 10 ** d) * t.usd : 0); }, 0);
 const verified = (p) => tokens.info(p.mintA).verified && tokens.info(p.mintB).verified;
 
+/** Is the pool's recorded authority the address derived from "auth", the pool and its bump? Only then does
+ * the program alone control its vaults (a pool opened otherwise, before the check on chain, is not shown). */
+function ownAuthority(p) {
+  try { return PublicKey.createProgramAddressSync([Buffer.from("auth"), p.address.toBuffer(), Buffer.from([p.bump])], program).equals(p.auth); } catch { return false; }
+}
+
 async function loadPools() {
   try {
     if (API && !settings.rpc) {
@@ -152,6 +158,7 @@ async function loadPools() {
       await tokens.lookup(mints);
       pools = found.map((p, k) => ({ ...p, progA: infos[2 * k]?.owner || amm.TOKEN, progB: infos[2 * k + 1]?.owner || amm.TOKEN }));
     }
+    pools = pools.filter(ownAuthority);
     pools.sort((x, y) => tvlOf(y) - tvlOf(x));
     if (!loadedOnce) {
       loadedOnce = true;
@@ -382,7 +389,7 @@ function renderPools() {
   }
   const head = `<div class="prow headrow"><span>Pool</span><span>Liquidity</span><span>Price</span><span>Reserves</span><span>Your share</span><span></span></div>`;
   $("poolList").innerHTML = head + rows.map((p) => {
-    const k = pools.indexOf(p);
+    const k = p.address.toBase58();
     const ia = tokens.info(p.mintA), ib = tokens.info(p.mintB);
     const tvl = tvlOf(p);
     const ea = p.resA + (p.virtA ?? 0n), eb = p.resB + (p.virtB ?? 0n);
@@ -406,7 +413,7 @@ function renderPools() {
 // ------------------------------------------------------------------ rendering: manage (deposit / withdraw)
 
 function renderManage() {
-  const p = sel.manage != null ? pools[sel.manage] : null;
+  const p = poolAt(sel.manage);
   if (!p) return;
   $("mgTitle").innerHTML = `<span class="pairicons" style="vertical-align:-6px;margin-right:8px">${icon(tokens.info(p.mintA))}${icon(tokens.info(p.mintB))}</span>${esc(sym(p.mintA))} / ${esc(sym(p.mintB))} · ${p.fee / 100}%`;
   guardIcons($("mgTitle"));
@@ -470,7 +477,7 @@ function renderOpen() {
   }
   $("openChecks").innerHTML = checks.join("");
   const pi = $("provideInstead");
-  if (pi) pi.onclick = () => openManage(pools.indexOf(existing.find((x) => x.fee === open.fee) || existing[0]));
+  if (pi) pi.onclick = () => openManage((existing.find((x) => x.fee === open.fee) || existing[0]).address.toBase58());
 
   const decA = ca?.ok ? ca.decimals : null, decB = cb?.ok ? cb.decimals : null;
   $("openALab").textContent = open.a ? sym(open.a) : "A";
@@ -605,10 +612,13 @@ $("swapMax").onclick = () => setFraction(1n, 1n);
 $("swapHalf").onclick = () => setFraction(1n, 2n);
 $("rateBtn").onclick = () => { sel.inverted = !sel.inverted; renderSwap(); };
 
+/** The swap the review shows, sent as it is: its route, amount and minimum. */
+let reviewed = null;
 $("swapGo").onclick = () => {
   if (!user) { askWallet(); return; }
   const q = quote();
   if (!q.best || !q.amount || !q.out) return;
+  reviewed = { q, from: sel.from, to: sel.to };
   $("rvIn").textContent = fmt(q.amount, q.decIn);
   $("rvOut").textContent = fmt(q.out, q.decOut);
   $("rvInTok").innerHTML = icon(tokens.info(sel.from)) + esc(sym(sel.from));
@@ -625,10 +635,18 @@ $("swapGo").onclick = () => {
 };
 $("rvGo").onclick = () => {
   $("reviewDialog").close();
-  const q = quote();
-  if (!q.best || !q.amount) return;
-  const verb = q.best.kind === "stake" ? "Stake" : q.best.kind === "unstake" ? "Unstake" : "Swap";
-  run($("swapGo"), `${verb} ${sym(sel.from)} → ${sym(sel.to)}`, () => buildSwap(q), () => { $("swapIn").value = ""; });
+  const r = reviewed; reviewed = null;
+  if (!r) return;
+  const q = r.q, b = q.best;
+  // through a pool: when the reviewed route would now pay less than its minimum, the price has moved
+  if (b.p) {
+    const p = poolAt(b.p.address.toBase58());
+    const now = !p ? 0n : b.kind === "amm" ? amm.poolSwapOut(p, b.aToB, q.amount)
+      : b.kind === "buy" ? sp.buyQuote(stakePool, p, q.amount).out : sp.sellQuote(stakePool, p, q.amount).lsol;
+    if (now < (b.kind === "sell" ? b.minL : q.min)) { toast("The price moved", "The swap you reviewed would now pay less than its minimum. Review it again.", "bad"); renderSwap(); return; }
+  }
+  const verb = b.kind === "stake" ? "Stake" : b.kind === "unstake" ? "Unstake" : "Swap";
+  run($("swapGo"), `${verb} ${sym(r.from)} → ${sym(r.to)}`, () => buildSwap(q), () => { $("swapIn").value = ""; });
 };
 
 // slippage
@@ -646,8 +664,11 @@ $("slipCustom").oninput = (e) => { const v = Math.round(Number(e.target.value) *
 
 // ------------------------------------------------------------------ pool actions
 
+/** A pool by its address: the list is re-read and re-sorted, so a position would name another pool after. */
+const poolAt = (a) => (a ? pools.find((p) => p.address.toBase58() === a) : null);
+
 function openManage(k, tab = "dep") {
-  if (k < 0 || !pools[k]) return;
+  if (!poolAt(k)) return;
   sel.manage = k; sel.tab = tab;
   $("depA").value = $("depB").value = $("wdAmt").value = "";
   renderManage();
@@ -659,29 +680,29 @@ $("fMine").onclick = () => { sel.mine = true; renderPools(); };
 $("poolList").onclick = (e) => {
   const b = e.target.closest("button"); if (!b) return;
   if (b.dataset.swap) {
-    const p = pools[Number(b.dataset.swap)];
+    const p = poolAt(b.dataset.swap); if (!p) return;
     if (amm.isCurve(p)) { goToken(key(p.mintA)); return; }
     sel.from = key(p.mintA); sel.to = key(p.mintB);
     location.hash = "#swap"; renderSwap();
   }
-  if (b.dataset.manage) openManage(Number(b.dataset.manage), lpHeld(pools[Number(b.dataset.manage)]) > 0n ? "dep" : "dep");
+  if (b.dataset.manage) openManage(b.dataset.manage);
 };
 function follow(side) {
-  const p = pools[sel.manage]; if (!p || p.shares === 0n) { renderManage(); return; }
+  const p = poolAt(sel.manage); if (!p || p.shares === 0n) { renderManage(); return; }
   if (side === "A") { const a = parseUnits($("depA").value, p.decA); $("depB").value = a ? plain((a * p.resB + p.resA - 1n) / p.resA, p.decB) : ""; }
   else { const b = parseUnits($("depB").value, p.decB); $("depA").value = b ? plain((b * p.resA + p.resB - 1n) / p.resB, p.decA) : ""; }
   renderManage();
 }
 $("depA").oninput = () => follow("A");
 $("depB").oninput = () => follow("B");
-$("depAMax").onclick = () => { const p = pools[sel.manage]; if (p && user) { $("depA").value = plain(spendable(p, "A"), p.decA); follow("A"); } };
-$("depBMax").onclick = () => { const p = pools[sel.manage]; if (p && user) { $("depB").value = plain(spendable(p, "B"), p.decB); follow("B"); } };
+$("depAMax").onclick = () => { const p = poolAt(sel.manage); if (p && user) { $("depA").value = plain(spendable(p, "A"), p.decA); follow("A"); } };
+$("depBMax").onclick = () => { const p = poolAt(sel.manage); if (p && user) { $("depB").value = plain(spendable(p, "B"), p.decB); follow("B"); } };
 $("wdAmt").oninput = renderManage;
-document.querySelectorAll(".pcts button").forEach((b) => b.onclick = () => { const p = pools[sel.manage]; if (p) { $("wdAmt").value = plain((lpHeld(p) * BigInt(b.dataset.p)) / 100n, 9); renderManage(); } });
+document.querySelectorAll(".pcts button").forEach((b) => b.onclick = () => { const p = poolAt(sel.manage); if (p) { $("wdAmt").value = plain((lpHeld(p) * BigInt(b.dataset.p)) / 100n, 9); renderManage(); } });
 $("tabDep").onclick = () => { sel.tab = "dep"; renderManage(); };
 $("tabWd").onclick = () => { sel.tab = "wd"; renderManage(); };
 $("depGo").onclick = () => {
-  const p = pools[sel.manage]; if (!p) return;
+  const p = poolAt(sel.manage); if (!p) return;
   if (!user) { askWallet(); return; }
   run($("depGo"), `Deposit to ${sym(p.mintA)} / ${sym(p.mintB)}`, () => {
     const a = parseUnits($("depA").value, p.decA), b = parseUnits($("depB").value, p.decB);
@@ -690,7 +711,7 @@ $("depGo").onclick = () => {
   }, () => { $("depA").value = $("depB").value = ""; });
 };
 $("wdGo").onclick = () => {
-  const p = pools[sel.manage]; if (!p) return;
+  const p = poolAt(sel.manage); if (!p) return;
   if (!user) { askWallet(); return; }
   run($("wdGo"), `Withdraw from ${sym(p.mintA)} / ${sym(p.mintB)}`, () => {
     const s = parseUnits($("wdAmt").value, 9);
@@ -827,7 +848,7 @@ const ago = (t) => { if (!t) return ""; const s = Math.max(0, Date.now() / 1000 
 function launchCard(p) {
   const t = tokens.info(p.mintA), c = curveState(p) || {};
   const mcap = p.mcap ?? c.mcap, progress = p.progress ?? c.progress ?? 0;
-  const img = t.icon ? `<img alt="" src="${esc(t.icon)}" loading="lazy" referrerpolicy="no-referrer">` : `<span class="ph">${esc((t.symbol || "?").slice(0, 1))}</span>`;
+  const img = tokens.iconOf(t) ? `<img alt="" src="${esc(tokens.iconOf(t))}" loading="lazy" referrerpolicy="no-referrer">` : `<span class="ph">${esc((t.symbol || "?").slice(0, 1))}</span>`;
   return `<button type="button" class="lcard" data-trade="${esc(key(p.mintA))}">
     <div class="top">${img}<span class="nm"><b>${esc(t.symbol || tokens.short(p.mintA))}</b><small>${esc(t.name || "")}</small></span></div>
     <div class="row3"><span>market cap</span><b>${mcap ? dollars(mcap) : "–"}</b></div>
@@ -891,7 +912,9 @@ async function tokenMeta(mint) {
       const str = () => { const n = b.readUInt32LE(o); const t = b.subarray(o + 4, o + 4 + n).toString("utf8").replace(/\0+$/, ""); o += 4 + n; return t; };
       const name = str(), symbol = str(), uri = str();
       meta = { name, symbol, uri };
-      if (/^https:\/\//.test(uri)) {
+      // (fetched only from our own hosts or for a verified token: anyone's server would see who looked)
+      const t = tokens.info(mint);
+      if (/^https:\/\//.test(uri) && (t.verified || t.trusted || tokens.ours(uri.replace("https://ipfs.io/ipfs/", "https://gateway.pinata.cloud/ipfs/")))) {
         const j = await (await fetch(uri.replace("https://ipfs.io/ipfs/", "https://gateway.pinata.cloud/ipfs/"), { signal: AbortSignal.timeout(8000) })).json();
         meta = { ...meta, ...j };
       }
@@ -926,7 +949,7 @@ async function openToken(mint) {
 function renderTokenHead() {
   const mint = tk.mint, t = tokens.info(mint), m = tk.meta.get(mint) || {}, p = tokenPool(mint);
   const sym_ = t.symbol || m.symbol || tokens.short(mint), name = t.name || m.name || "";
-  const img = t.icon || m.image;
+  const img = tokens.iconOf(t) || tokens.iconOf(t, m.image);
   const c = p ? curveState(p) : null, progress = p?.progress ?? c?.progress;
   const links = [["website", m.website || m.external_url, "Website"], ["twitter", m.twitter || m.extensions?.twitter, "X"], ["telegram", m.telegram || m.extensions?.telegram, "Telegram"]]
     .filter(([, u]) => u && /^https:\/\//.test(u)).map(([, u, l]) => `<a href="${esc(u)}" target="_blank" rel="noopener">${l} ↗</a>`).join("");

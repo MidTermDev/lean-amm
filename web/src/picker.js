@@ -15,8 +15,9 @@ function amount(units, decimals) {
 /** A token's icon, or its first letter on a plain square when it has none (or the image fails). */
 export function icon(t) {
   const letter = esc((t.symbol || "?").slice(0, 1));
-  return t.icon
-    ? `<span class="ticon"><img alt="" src="${esc(t.icon)}" loading="lazy" referrerpolicy="no-referrer" data-letter="${letter}"></span>`
+  const u = tokens.iconOf(t);
+  return u
+    ? `<span class="ticon"><img alt="" src="${esc(u)}" loading="lazy" referrerpolicy="no-referrer" data-letter="${letter}"></span>`
     : `<span class="ticon blank">${letter}</span>`;
 }
 

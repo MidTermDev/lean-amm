@@ -24,7 +24,7 @@ Yakovenko) and adds what an AMM that holds funds needs:
 | | lean-svm's example | Lean AMM |
 |---|---|---|
 | Shares | one counter in the pool: **any signer could withdraw the whole pool** | an LP token, minted to depositors and burnt by its holder on withdrawal |
-| Vaults | any accounts named at opening | token accounts of the pool's authority, which the program proves is its own by signing for it; empty, no delegate, no close authority |
+| Vaults | any accounts named at opening | token accounts of the pool's authority, which the program proves is its own by signing for it (an authority that signed the transaction itself is refused: it would pass that proof too); empty, no delegate, no close authority |
 | Token-2022 | any mint | mints with a transfer fee, transfer hook, permanent delegate, default-frozen accounts, pausing or any unknown extension refused: they would let the vault drift from what the pool counts; checked again at the first deposit, since a mint with a close authority could be closed and made again while the vaults are empty |
 | Accounts | read in place | every account must be a full, distinct one (only token programs may repeat), and the pool's own: its mints, vaults, LP mint and authority as recorded |
 | Deposits | exact amounts, the excess lost to the pool | as many shares as the scarcer side pays for; the depositor pays their worth, rounded up |
@@ -80,13 +80,13 @@ validates its own translation). The tests below cover them, attacks included. No
 
 `make test` runs `build/lean_amm.so` in [LiteSVM](https://github.com/LiteSVM/litesvm) (Agave's runtime,
 with mainnet's features, so p-token as SPL Token, and the real Token-2022 and associated token account
-programs): 60 checks.
+programs): 71 checks.
 
 - The life of a pool for SPL Token, Token-2022 and mixed pairs: opening, the first deposit, a deposit
   that offers more of one side than the price asks, swaps both ways (each output compared with the formula
   to the unit, k checked after each), a withdrawal, everything withdrawn but the locked shares.
 - What must be refused: a vault that belongs to someone else, an authority that is not the program's (or
-  another bump), a vault with a delegate, an LP mint with a freeze authority or another minter, a fee above
+  another bump, or one that signed the opening itself), a vault with a delegate, an LP mint with a freeze authority or another minter, a fee above
   10%, a pool of a token with itself, an opening without the pool's signature, a second opening, a swap
   paying from an account that is not the vault, a vault named twice, a fake token program, a pool never
   opened, withdrawing shares one does not hold, slippage below the minimum, Token-2022 mints with a transfer

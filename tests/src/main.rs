@@ -408,6 +408,14 @@ fn attacks(r: &mut Report, so: &[u8]) {
     let fb = c.ata(TOKEN, &p.mint_b, &fake);
     let fl = c.mint_with(TOKEN, 9, &fake, None, &[]);
     r.refused("a pool whose authority is not its program's", c.send(&[open_ix(&c, &p, p.bump, 30, &fake, (&fa, &fb), &fl)], &[&key]));
+    // an authority that is a keypair, co-signing the opening: the allocation would pass on its signature
+    let signer = Keypair::new();
+    let sa = c.ata(TOKEN, &p.mint_a, &signer.pubkey());
+    let sb = c.ata(TOKEN, &p.mint_b, &signer.pubkey());
+    let sl = c.mint_with(TOKEN, 9, &signer.pubkey(), None, &[]);
+    let mut ix = open_ix(&c, &p, p.bump, 30, &signer.pubkey(), (&sa, &sb), &sl);
+    ix.accounts[1].is_signer = true;
+    r.refused("a pool whose authority is a keypair that signs the opening", c.send(&[ix], &[&key, &signer]));
     r.refused("a pool opened with another bump", c.send(&[open_ix(&c, &p, p.bump.wrapping_sub(1), 30, &p.auth, (&p.vault_a, &p.vault_b), &p.lp_mint)], &[&key]));
     // a vault with a delegate
     let holder = Keypair::new();

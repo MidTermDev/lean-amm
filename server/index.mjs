@@ -60,36 +60,59 @@ const ALLOWED = new Set([
   "getTokenAccountBalance", "getSlot", "getTokenAccountsByOwner", "getEpochInfo",
 ]);
 
-/** Does this transaction (base64, legacy or v0) call the program? A program called is always among a
- * message's own keys, never a lookup table's. */
-function callsProgram(base64) {
+/** Is this transaction (base64, legacy or v0) one the page builds? Every instruction's program must be one
+ * the page calls (or a wallet's memo or Lighthouse check), and one of them this program, or lSOL's stake
+ * pool with the pool named. A program called is always among a message's own keys, never a lookup table's. */
+const PAGE_PROGRAMS = [
+  "11111111111111111111111111111111", "ComputeBudget111111111111111111111111111111", TOKEN, TOKEN_2022,
+  "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL", "metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s",
+  "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr", "Memo1UhkJRfHyvLMcVucJwxXeuD728EqVDDwQDxFMNo",
+  "L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95",
+].map(decode58);
+function pageTransaction(base64) {
   if (typeof base64 !== "string" || base64.length > 1700) return false;
   const b = Buffer.from(base64, "base64");
   let o = 0;
   const len = () => { let n = 0, s = 0, x; do { x = b[o++]; n |= (x & 0x7f) << s; s += 7; } while (x & 0x80 && s < 21); return n; };
-  const skip = (size) => { const n = len(); o += size * n; return n; };
-  skip(64);
-  if (b[o] & 0x80) o++;
+  const skip = (size) => { const n = len(); o += size * n; return n; }; // (not o += …: that reads o before len moves it)
+  skip(64); // signatures
+  if (b[o] & 0x80) o++; // a versioned message's prefix
   o += 3;
   const keys = len(), at = o;
-  o += 32 * keys + 32;
-  const named = (target) => { for (let j = 0; j < keys; j++) if (b.subarray(at + 32 * j, at + 32 * j + 32).equals(target)) return true; return false; };
-  for (let i = len(); i > 0 && o < b.length; i--) {
+  o += 32 * keys + 32; // the keys, the blockhash
+  if (o > b.length) return false;
+  const key = (j) => b.subarray(at + 32 * j, at + 32 * j + 32);
+  const named = (target) => { for (let j = 0; j < keys; j++) if (key(j).equals(target)) return true; return false; };
+  let ours = false;
+  const n = len();
+  for (let i = 0; i < n; i++) {
+    if (o >= b.length) return false;
     const k = b[o++];
-    if (k < keys && b.subarray(at + 32 * k, at + 32 * k + 32).equals(PROGRAM_KEY)) return true;
-    if (k < keys && b.subarray(at + 32 * k, at + 32 * k + 32).equals(STAKE_POOL_KEY) && named(LSOL_POOL_KEY)) return true;
-    skip(1); skip(1);
+    if (k >= keys) return false;
+    const p = key(k);
+    if (p.equals(PROGRAM_KEY) || (p.equals(STAKE_POOL_KEY) && named(LSOL_POOL_KEY))) ours = true;
+    else if (!PAGE_PROGRAMS.some((q) => q.equals(p))) return false;
+    skip(1); skip(1); // its accounts, its data
   }
-  return false;
+  return ours && o <= b.length;
 }
 
-/** Requests in the last minute, by address: at most 300, of which 12 transactions. */
+/** The client's address: the last X-Forwarded-For entry, the one Railway's edge adds (the ones before it are
+ * whatever the client wrote); an IPv6 address by its /64, which one subscriber holds whole. */
+function clientIp(req) {
+  const ip = String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "").split(",").pop().trim().replace(/^::ffff:/, "");
+  return ip.includes(":") ? ip.split(":").slice(0, 4).join(":") + "::/64" : ip;
+}
+
+/** Requests in the last minute, by address: at most 300, of which 12 transactions. When the table is full,
+ * the entries whose minute is over go first, then the oldest: never everyone's at once. */
 const recent = new Map();
 function tooMany(ip, sending) {
   const now = Date.now();
   let r = recent.get(ip);
   if (!r || now - r.since > 60000) {
-    if (recent.size > 20000) recent.clear();
+    if (r) recent.delete(ip);
+    if (recent.size >= 20000) for (const [k, v] of recent) { if (recent.size < 15000 && now - v.since <= 60000) break; recent.delete(k); }
     r = { since: now, all: 0, sent: 0 };
     recent.set(ip, r);
   }
@@ -98,12 +121,22 @@ function tooMany(ip, sending) {
   return r.all > 300 || r.sent > 12;
 }
 
-async function upstream(method, params, id = 1) {
+/** Asks the RPC node; with `cap`, an answer longer than that many bytes is dropped as it comes (status 413). */
+const MAX_ANSWER = 4 << 20;
+async function upstream(method, params, id = 1, cap = 0) {
   const r = await fetch(UPSTREAM, {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ jsonrpc: "2.0", id, method, params }), signal: AbortSignal.timeout(15000),
   });
-  return { status: r.status, body: Buffer.from(await r.arrayBuffer()) };
+  if (!cap) return { status: r.status, body: Buffer.from(await r.arrayBuffer()) };
+  const parts = [];
+  let size = 0;
+  for await (const chunk of r.body) {
+    size += chunk.length;
+    if (size > cap) { r.body.cancel().catch(() => {}); return { status: 413, body: Buffer.alloc(0) }; }
+    parts.push(chunk);
+  }
+  return { status: r.status, body: Buffer.concat(parts) };
 }
 
 async function rpc(req, body, ip) {
@@ -112,12 +145,16 @@ async function rpc(req, body, ip) {
   const { method, params = [], id } = body;
   if (!ALLOWED.has(method)) return fail(id, `${method} is not passed on here`);
   if (tooMany(ip, method === "sendTransaction")) return { status: 429, json: { jsonrpc: "2.0", id, error: { code: -32005, message: "too many requests: wait a minute" } } };
-  if (method === "sendTransaction" && !(params[1]?.encoding === "base64" && callsProgram(params[0]))) return fail(id, "only transactions of this program are sent from here");
+  if (method === "sendTransaction") {
+    if (!(params[1]?.encoding === "base64" && pageTransaction(params[0]))) return fail(id, "only the page's own transactions are sent from here");
+    params[1] = { encoding: "base64", skipPreflight: false, preflightCommitment: "confirmed", maxRetries: Math.min(5, Number(params[1].maxRetries) || 0) };
+  }
   if (method === "getProgramAccounts" && params[0] !== PROGRAM) return fail(id, "only this program's accounts are listed here");
   if (method === "getMultipleAccounts" && !(Array.isArray(params[0]) && params[0].length <= 100)) return fail(id, "at most 100 accounts at a time");
   if (method === "getSignatureStatuses" && !(Array.isArray(params[0]) && params[0].length <= 50)) return fail(id, "at most 50 signatures at a time");
   try {
-    const r = await upstream(method, params, id);
+    const r = await upstream(method, params, id, MAX_ANSWER);
+    if (r.status === 413) return fail(id, "the answer is too large to pass on", -32000);
     return { status: r.status, raw: r.body };
   } catch {
     return { status: 502, json: { jsonrpc: "2.0", id, error: { code: -32000, message: "the RPC node did not answer" } } };
@@ -126,7 +163,14 @@ async function rpc(req, body, ip) {
 
 // ------------------------------------------------------------------ tokens (Jupiter), cached
 
-const tokenCache = new Map(); // mint → { info, at }
+const tokenCache = new Map(); // mint → { info, at }, at most 20,000 (the oldest go first)
+const remember = (m, entry) => {
+  tokenCache.delete(m);
+  tokenCache.set(m, entry);
+  if (tokenCache.size > 20000) tokenCache.delete(tokenCache.keys().next().value);
+};
+/** A base58 string that is 32 bytes: a key. */
+const isKey = (s) => typeof s === "string" && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(s) && encode58(decode58(s)) === s && decode58(s).length === 32;
 const searchCache = new Map(); // query → { list, at }
 
 async function jup(path) {
@@ -149,8 +193,8 @@ async function tokenInfo(mints) {
     const part = want.slice(i, i + 100);
     try {
       const found = await jup(`/tokens/v2/search?query=${part.join(",")}`);
-      for (const t of found) tokenCache.set(t.id, { info: fromJupiter(t), at: now });
-      for (const m of part) if (!found.some((t) => t.id === m)) tokenCache.set(m, { info: tokenCache.get(m)?.info || null, at: now });
+      for (const t of found) if (part.includes(t.id)) remember(t.id, { info: fromJupiter(t), at: now });
+      for (const m of part) if (!found.some((t) => t.id === m)) remember(m, { info: tokenCache.get(m)?.info || null, at: now });
     } catch { /* stale names are better than none */ }
   }
   return Object.fromEntries(mints.map((m) => [m, tokenCache.get(m)?.info || null]));
@@ -164,7 +208,7 @@ async function search(q) {
   const list = (await jup(`/tokens/v2/search?query=${encodeURIComponent(q)}`)).map(fromJupiter)
     .sort((a, b) => Number(b.trusted) - Number(a.trusted) || Number(b.verified) - Number(a.verified) || b.liquidity - a.liquidity)
     .slice(0, 50);
-  for (const t of list) tokenCache.set(t.mint, { info: t, at: Date.now() });
+  for (const t of list) remember(t.mint, { info: t, at: Date.now() });
   if (searchCache.size > 2000) searchCache.clear();
   searchCache.set(q, { list, at: Date.now() });
   return list;
@@ -174,6 +218,15 @@ async function search(q) {
 
 const POOL_SIZE = 256;
 let pools = { at: 0, body: null, refreshing: null };
+
+/** Is the pool's recorded authority the address derived from "auth", the pool and its bump (the program's
+ * own: it signed a zero-byte allocation for it on opening, so that address is off the curve)? Only then does
+ * the program alone control the vaults; a pool opened otherwise, before the check on chain, is not listed. */
+function ownAuthority(p) {
+  const pda = createHash("sha256").update("auth").update(decode58(p.address)).update(Buffer.from([p.bump]))
+    .update(PROGRAM_KEY).update("ProgramDerivedAddress").digest();
+  return pda.equals(decode58(p.auth));
+}
 
 function parsePool(address, b) {
   if (b.length !== POOL_SIZE || b.subarray(0, 8).toString() !== "LEANAMM1") return null;
@@ -220,7 +273,7 @@ async function loadPools() {
   const r = await upstream("getProgramAccounts", [PROGRAM, { encoding: "base64", filters: [{ dataSize: POOL_SIZE }, { memcmp: { offset: 0, bytes: "DkvLjahoKdr" } }] }]);
   const j = JSON.parse(r.body.toString());
   if (j.error) throw new Error(j.error.message);
-  const list = j.result.map((a) => parsePool(a.pubkey, Buffer.from(a.account.data[0], "base64"))).filter(Boolean);
+  const list = j.result.map((a) => parsePool(a.pubkey, Buffer.from(a.account.data[0], "base64"))).filter((p) => p && ownAuthority(p));
   const mints = [...new Set(list.flatMap((p) => [p.mintA, p.mintB]))];
   // each mint's token program, from the chain
   const owners = {};
@@ -436,7 +489,7 @@ async function storeMetadata(body, base) {
 
 function cors(req, res) {
   const o = req.headers.origin;
-  if (o && (ORIGINS.includes(o) || /^https:\/\/lean-amm[-a-z0-9]*\.vercel\.app$/.test(o) || /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(o))) {
+  if (o && (ORIGINS.includes(o) || /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(o))) {
     res.setHeader("Access-Control-Allow-Origin", o);
     res.setHeader("Vary", "Origin");
     res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
@@ -453,7 +506,7 @@ const server = http.createServer(async (req, res) => {
   cors(req, res);
   if (req.method === "OPTIONS") return send(res, 204, "");
   const url = new URL(req.url, "http://x");
-  const ip = String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "").split(",")[0].trim();
+  const ip = clientIp(req);
   try {
     if (url.pathname === "/health") return send(res, 200, { ok: true, program: PROGRAM, upstream: UPSTREAM.includes("helius") ? "helius" : "public", indexedThrough: Math.floor(indexedAt / 1000), transactions: swaps.size });
     if (url.pathname === "/pools" && req.method === "GET") return send(res, 200, await poolsBody(), "application/json", "public, max-age=5");
@@ -462,7 +515,8 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, await search(url.searchParams.get("q")), "application/json", "public, max-age=60");
     }
     if (url.pathname === "/token-info" && req.method === "GET") {
-      const mints = String(url.searchParams.get("mints") || "").split(",").filter((m) => /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(m)).slice(0, 100);
+      if (tooMany(ip, false)) return send(res, 429, { error: "too many requests" });
+      const mints = String(url.searchParams.get("mints") || "").split(",").filter(isKey).slice(0, 100);
       return send(res, 200, await tokenInfo(mints), "application/json", "public, max-age=30");
     }
     if (url.pathname === "/volume" && req.method === "GET") {
@@ -513,6 +567,8 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { pool, interval: seconds, first, candles: candles(pool, virtA, virtB, seconds, since), indexedThrough: Math.floor(indexedAt / 1000) }, "application/json", "public, max-age=10");
     }
     if (url.pathname === "/rpc" && req.method === "POST") {
+      // JSON only: a cross-site page can send text/plain without asking, but not JSON
+      if (!/^application\/json\b/i.test(req.headers["content-type"] || "")) return send(res, 415, { error: "Content-Type: application/json" });
       let raw = "";
       for await (const chunk of req) { raw += chunk; if (raw.length > 20000) return send(res, 413, { error: "too large" }); }
       let body = null;

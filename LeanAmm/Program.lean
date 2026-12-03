@@ -281,7 +281,9 @@ def withdrawStep (shares resA resB supply minA minB : UInt64) :
   let fee ← loadU16 ixPtr 2
   SolanaM.require (fee <= maxFee) Err.invalidArgument
   SolanaM.require (!(← pubkeyEq (AccountView.keyPtr mintA) (AccountView.keyPtr mintB))) Err.invalidArgument
-  -- the authority is the pool's: this program can sign for it, which a zero-byte allocation proves
+  -- the authority is the pool's: this program can sign for it, which a zero-byte allocation proves; an
+  -- authority that signed the transaction would pass that too, whatever its address, so it must not have
+  SolanaM.require (!(← AccountView.isSigner auth)) Err.invalidArgument
   systemAllocateSigned sysProg auth 0 tagAuth (AccountView.keyPtr pool) bump
   let decA ← checkMint mintA progA
   let decB ← checkMint mintB progB

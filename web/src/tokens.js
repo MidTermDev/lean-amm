@@ -10,6 +10,13 @@ const API = "https://lite-api.jup.ag";
 // the backend's cached copies of Jupiter's answers, when there is one (else Jupiter itself)
 let backend = "";
 export const setBackend = (url) => { backend = url || ""; };
+
+/** Is this URL one of ours (the backend's launch files, the IPFS gateway it pins to, the page)? Others are
+ * loaded only for verified tokens: an icon from anyone's server tells them who saw it, and when. */
+export const ours = (u) => typeof u === "string" && [backend && backend + "/m/", "https://gateway.pinata.cloud/ipfs/", "https://amm.leanclient.app/"]
+  .some((h) => h && u.startsWith(h));
+/** A token's icon, if it is safe to load: a verified or vouched-for token's, or one of ours. */
+export const iconOf = (t, u = t?.icon) => (u && (t?.verified || t?.trusted || ours(u)) ? u : "");
 const SOL = "So11111111111111111111111111111111111111112";
 export const LEAN = "B2HU7PEkoKmhkMhfZa5tFN3YJdwLeLq6Fg85saoo111";
 
