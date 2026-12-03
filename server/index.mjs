@@ -97,10 +97,11 @@ function pageTransaction(base64) {
   return ours && o <= b.length;
 }
 
-/** The client's address: the last X-Forwarded-For entry, the one Railway's edge adds (the ones before it are
- * whatever the client wrote); an IPv6 address by its /64, which one subscriber holds whole. */
+/** The client's address: X-Real-IP, which Railway's edge sets to it (X-Forwarded-For ends with the edge's own
+ * address, and a client's own value there is dropped, but X-Real-IP says it alone); an IPv6 address by its
+ * /64, which one subscriber holds whole. */
 function clientIp(req) {
-  const ip = String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "").split(",").pop().trim().replace(/^::ffff:/, "");
+  const ip = String(req.headers["x-real-ip"] || req.socket.remoteAddress || "").trim().replace(/^::ffff:/, "");
   return ip.includes(":") ? ip.split(":").slice(0, 4).join(":") + "::/64" : ip;
 }
 
