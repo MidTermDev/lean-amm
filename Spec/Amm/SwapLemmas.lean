@@ -166,11 +166,10 @@ theorem _root_.Spec.AgreeFrom.write32_left {lo : UInt64} {a b : SvmState} (h : A
   · have := t 3 (by decide); simp only [UInt64.add_assoc]; rw [show (2 : UInt64) + 1 = 3 from rfl, this]; simp; omega
 
 /-- A chain of stack writes below the input region, over a memory agreeing with `t`. -/
-macro "agree_tac " hag:term : tactic => `(tactic| (repeat (first
-  | exact $hag
-  | refine AgreeFrom.write64_left ?_ _ (by decide)
-  | refine AgreeFrom.write32_left ?_ _ (by decide)
-  | refine AgreeFrom.write8_left ?_ _ (by decide))))
+macro "agree_tac " hag:term : tactic => `(tactic| ((repeat (first
+  | ((with_reducible refine AgreeFrom.write64_left ?_ _ ?_); rotate_left; decide)
+  | ((with_reducible refine AgreeFrom.write32_left ?_ _ ?_); rotate_left; decide)
+  | ((with_reducible refine AgreeFrom.write8_left ?_ _ ?_); rotate_left; decide))); exact $hag))
 
 @[simp] theorem toU64_eq_nine (x : UInt8) : x.toUInt64 = 9 ↔ x = 9 := by
   have := u8_toUInt64_eq x 9 (by decide); simpa using this
@@ -636,5 +635,79 @@ theorem cpiExecTC_keep (tp accs amt sig : UInt64) (dec : UInt8) (S : SvmState) (
       (by simp only; rw [ip 216 (by decide)]; simp; omega),
     accountWritable_away i3 i3l i3o i3p (by rw [i3d]; exact l3) (by rw [i3d]; exact w3)
       (by simp only; rw [ip 272 (by decide)]; simp; omega)⟩
+
+theorem away_lt {s : SvmState} {x y a : UInt64} (hg : Gap s x y) (ha : y.toNat + 80 ≤ a.toNat) : Away s a x :=
+  Or.inr (by unfold Gap at hg; omega)
+
+theorem away_gt {s : SvmState} {x y a : UInt64} (hg : Gap s y x) (ha : a.toNat < y.toNat + 88) : Away s a x :=
+  Or.inl (by unfold Gap at hg; omega)
+
+theorem away_agree {t s : SvmState} (h : AgreeFrom inputStart t s) {a x : UInt64} (hx : InInput x) (hw : Away s a x) :
+    Away t a x := by
+  unfold Away at *
+  rw [readU64_agree h (inIn_add hx 80 (by decide)).1 (by have := inIn_add hx 80 (by decide); omega)]; exact hw
+
+/-- A source transfer leaves the length of an account `y` apart from its four accounts. -/
+theorem keep_len {tp accs amt sig y : UInt64} {dec : UInt8} {S : SvmState}
+    (hsp : 1024 ≤ S.stackSp.toNat) (hsp' : S.stackSp.toNat ≤ inputStart.toNat) (hy : InInput y)
+    (hacc : ∀ k : UInt64, k < 4 → InInput (S.readU64 (accs + 8 * k)) ∧
+      (S.readU64 (S.readU64 (accs + 8 * k) + 80)).toNat ≤ 10485760 ∧
+      ∀ a : UInt64, y.toNat + 80 ≤ a.toNat → a.toNat < y.toNat + 88 → Away S a (S.readU64 (accs + 8 * k))) :
+    (after (Kit.cpiExecTC tp accs amt dec sig S)).readU64 (y + 80) = S.readU64 (y + 80) :=
+  Kit.readU64_congr fun k hk => by
+    have hk' := UInt64.lt_iff_toNat_lt.mp hk; simp at hk'
+    have h80 := inIn_add hy 80 (by decide)
+    have hy1 := hy.1; have hy2 := hy.2
+    have e : (y + 80 + k).toNat = y.toNat + 80 + k.toNat := by
+      rw [UInt64.toNat_add, UInt64.toNat_add]; simp; omega
+    exact cpiExecTC_keep _ _ _ _ _ _ _ hsp hsp' (by omega) fun j hj =>
+      ⟨(hacc j hj).1, (hacc j hj).2.1, (hacc j hj).2.2 _ (by omega) (by omega)⟩
+
+theorem bytes_agree {a b : SvmState} (h : AgreeFrom inputStart a b) {p : UInt64} {n : Nat}
+    (hp : inputStart.toNat ≤ p.toNat) (hn : p.toNat + n ≤ 2 ^ 64) : bytesAt a.mem p n = bytesAt b.mem p n := by
+  unfold bytesAt
+  apply List.map_congr_left
+  intro i hi
+  have := List.mem_range.mp hi
+  exact h _ (by rw [UInt64.toNat_add]; simp; omega)
+
+/-- The source's signed transfer: its frame at `b` (accounts, then the seeds as `seedView_layout` reads them),
+then `cpiExecTC`. -/
+theorem ttcs_facts (tp src mint dst pda amt : UInt64) (dec : UInt8) (tag : UInt32) (key : UInt64) (bump : UInt8)
+    (t : SvmState) (hsp : 1024 ≤ t.stackSp.toNat) (hsp' : t.stackSp.toNat ≤ inputStart.toNat) :
+    ∃ S2 : SvmState, CPI.tokenTransferCheckedSigned tp src mint dst pda amt dec tag key bump t =
+      Kit.cpiExecTC tp (t.stackSp - 104) amt dec (t.stackSp - 104 + 88) S2 ∧
+      S2.cpiHandler = t.cpiHandler ∧ S2.stackSp = t.stackSp - 104 ∧ AgreeFrom inputStart S2 t ∧
+      S2.readU64 (t.stackSp - 104 + 0) = src ∧ S2.readU64 (t.stackSp - 104 + 8) = mint ∧
+      S2.readU64 (t.stackSp - 104 + 16) = dst ∧ S2.readU64 (t.stackSp - 104 + 24) = pda ∧
+      memReadU64 S2.mem (t.stackSp - 104 + 88) = t.stackSp - 104 + 40 ∧ memReadU64 S2.mem (t.stackSp - 104 + 96) = 3 ∧
+      memReadU64 S2.mem (t.stackSp - 104 + 40) = t.stackSp - 104 + 32 ∧ memReadU64 S2.mem (t.stackSp - 104 + 48) = 4 ∧
+      memReadU64 S2.mem (t.stackSp - 104 + 56) = key ∧ memReadU64 S2.mem (t.stackSp - 104 + 64) = 32 ∧
+      memReadU64 S2.mem (t.stackSp - 104 + 72) = t.stackSp - 104 + 36 ∧ memReadU64 S2.mem (t.stackSp - 104 + 80) = 1 ∧
+      S2.mem (t.stackSp - 104 + 32) = tag.toUInt8 ∧ S2.mem (t.stackSp - 104 + 33) = (tag >>> 8).toUInt8 ∧
+      S2.mem (t.stackSp - 104 + 34) = (tag >>> 16).toUInt8 ∧ S2.mem (t.stackSp - 104 + 35) = (tag >>> 24).toUInt8 ∧
+      S2.mem (t.stackSp - 104 + 36) = bump := by
+  refine ⟨_, ttcs_src tp src mint dst pda amt dec tag key bump t, ?_⟩
+  have hbN : (t.stackSp - 104).toNat + 104 = t.stackSp.toNat := by
+    rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by simp; omega))]; simp; omega
+  have hin := inputStart.toNat_lt
+  have hinN : inputStart.toNat = 17179869184 := rfl
+  generalize t.stackSp - 104 = b at *
+  have hb : b.toNat + 4096 < 2 ^ 64 := by omega
+  simp only [UInt64.add_assoc, UInt64.reduceAdd]
+  have wb := Kit.mem_writeU32_bytes
+    ((((({ t with stackSp := b } : SvmState).writeU64 (b + 0) src).writeU64 (b + 8) mint).writeU64 (b + 16) dst).writeU64
+      (b + 24) pda) (b + 32) tag
+  simp only [UInt64.add_assoc, UInt64.reduceAdd] at wb
+  obtain ⟨w0, w1, w2, w3⟩ := wb
+  refine ⟨rfl, rfl, ?_, ?_⟩
+  · refine (((((((((((((((AgreeFrom.refl _ t).setStackSp b).write64_left _ ?_).write64_left _ ?_).write64_left _ ?_
+      ).write64_left _ ?_).write32_left _ ?_).write8_left _ ?_).write64_left _ ?_).write64_left _ ?_).write64_left _ ?_
+      ).write64_left _ ?_).write64_left _ ?_).write64_left _ ?_).write64_left _ ?_).write64_left _ ?_ <;>
+      (rw [UInt64.toNat_add]; simp; omega)
+  simp only [memReadU64_eq]
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;>
+    simp (disch := first | decide | assumption) only [Kit.readU64_writeU64_same, Kit.rd_w64_off, Kit.rd_w8_off,
+      Kit.rd_w32_off, Kit.m_w64_off, Kit.m_w8_off, Kit.mem_writeU8_self, w0, w1, w2, w3]
 
 end Spec.Amm
