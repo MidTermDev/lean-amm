@@ -203,4 +203,21 @@ theorem andThen_ok {α β : Type} (a : α) (s : SvmState) (f : α → SolanaM β
 theorem andThen_err {α β : Type} (c : UInt64) (s : SvmState) (f : α → SolanaM β) :
     andThen (.err c s) f = .err c s := rfl
 
+/-! The register file kept small: a run's `set`s collapse and sort, so a long program reads registers through at
+most eleven updates instead of one per instruction. (For proofs that step with these in place of `set`.) -/
+
+theorem set_apply (r : Nat → UInt64) (d : Nat) (v : UInt64) (i : Nat) : set r d v i = if i = d then v else r i := by
+  simp [set]
+
+theorem set_set_same (r : Nat → UInt64) (d : Nat) (v w : UInt64) : set (set r d v) d w = set r d w := by
+  funext i; simp [set]; split <;> rfl
+
+theorem set_set_comm (r : Nat → UInt64) (a b : Nat) (v w : UInt64) (h : b < a) :
+    set (set r a v) b w = set (set r b w) a v := by
+  funext i; simp only [set]
+  by_cases hb : i = b
+  · subst hb; have : (i == a) = false := by simp; omega
+    simp [this]
+  · by_cases ha : i = a <;> simp_all
+
 end Spec
