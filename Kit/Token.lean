@@ -1,5 +1,6 @@
 import Kit.Pda
 import Kit.Lamports
+import Kit.Checks
 
 /-!
 # SPL Token `TransferChecked`, as a property of the call handler
@@ -49,9 +50,10 @@ def TransferCheckedDone (mem : Mem) (inv : CpiInvocation) (src mint dst auth : C
         (rd mem (dst.dataPtr + 64) + rd mem (inv.dataPtr + 1))).mem
 
 /-- The token program's `TransferChecked`, as a property of a call handler. -/
-def TransferCheckedSpec (h : Mem → CpiInvocation → UInt64 × Mem) (tokenProgram : ByteArray) : Prop :=
+def TransferCheckedSpec (h : Mem → CpiInvocation → UInt64 × Mem) (tokenProgram : UInt64 × UInt64 × UInt64 × UInt64) :
+    Prop :=
   ∀ mem inv src mint dst auth rest,
-    bytesAt mem inv.progKeyPtr 32 = tokenProgram → 10 ≤ inv.dataLen → mem inv.dataPtr = 12 →
+    key { mem := mem } inv.progKeyPtr = tokenProgram → 10 ≤ inv.dataLen → mem inv.dataPtr = 12 →
     inv.infos = src :: mint :: dst :: auth :: rest → (h mem inv).1 = 0 →
     TransferCheckedDone mem inv src mint dst auth (h mem inv).2
 
@@ -75,12 +77,12 @@ private theorem writable_balance {m' : Mem} {info : CpiAccountInfo} {infos : Lis
 checks held of the caller's memory, the source's balance went down and the destination's up by exactly the
 amount, their total is unchanged, and no byte outside the two balances changed. -/
 theorem sysInvokeSignedC_transferChecked {ixPtr infosPtr infosLen seedsPtr seedsLen : UInt64} {s s' : SvmState}
-    {tokenProgram : ByteArray} {inv : CpiInvocation} {src mint dst auth : CpiAccountInfo}
+    {tokenProgram : UInt64 × UInt64 × UInt64 × UInt64} {inv : CpiInvocation} {src mint dst auth : CpiAccountInfo}
     {rest : List CpiAccountInfo}
     (hT : TransferCheckedSpec s.cpiHandler tokenProgram)
     (h : sysInvokeSignedC ixPtr infosPtr infosLen seedsPtr seedsLen s = .ok 0 s')
     (hinv : inv = decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen)
-    (hprog : bytesAt s.mem inv.progKeyPtr 32 = tokenProgram) (hlen : 10 ≤ inv.dataLen)
+    (hprog : key s inv.progKeyPtr = tokenProgram) (hlen : 10 ≤ inv.dataLen)
     (hop : s.mem inv.dataPtr = 12) (hinfos : inv.infos = src :: mint :: dst :: auth :: rest)
     (hap : Apart (src.dataPtr + 64) (dst.dataPtr + 64))
     (hmax : src.dataLen ≤ 10485760 ∧ dst.dataLen ≤ 10485760) :

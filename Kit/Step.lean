@@ -7,6 +7,15 @@ The lemmas every proof about a program needs: what a successful `bind`, `require
 lean-svm's raw loads return.
 -/
 
+open Lean Elab Tactic Meta in
+/-- Unfold the private definitions in the goal (lean-svm keeps some helpers private; a copy of one is shown
+equal to it this way). -/
+elab "delta_private" : tactic => do
+  let g ← getMainGoal
+  let t ← g.getType
+  let t' ← deltaExpand t (fun n => isPrivateName n)
+  replaceMainGoal [← g.replaceTargetDefEq t']
+
 namespace Kit
 
 open LeanSVM
@@ -33,6 +42,10 @@ theorem pure_ok {α : Type} {a b : α} {s s' : SvmState} (h : (pure a : SolanaM 
 
 @[simp] theorem bind_apply {α β : Type} (m : SolanaM α) (f : α → SolanaM β) (s : SvmState) :
     (m >>= f) s = match m s with | .ok a s' => f a s' | .err c s' => .err c s' := rfl
+
+theorem bind_assoc' {α β γ : Type} (m : SolanaM α) (f : α → SolanaM β) (g : β → SolanaM γ) :
+    (m >>= f) >>= g = m >>= fun a => f a >>= g := by
+  funext s; simp only [bind_apply]; cases m s <;> rfl
 
 @[simp] theorem pure_apply {α : Type} (a : α) (s : SvmState) : (pure a : SolanaM α) s = .ok a s := rfl
 
