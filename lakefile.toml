@@ -25,3 +25,7 @@ root = "Refine2"
 [[lean_exe]]
 name = "refine-ex"
 root = "RefineEx"
+
+# Proven building blocks for programs (Phase 3)
+[[lean_lib]]
+name = "Kit"
