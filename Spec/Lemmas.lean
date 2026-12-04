@@ -203,6 +203,11 @@ theorem andThen_ok {α β : Type} (a : α) (s : SvmState) (f : α → SolanaM β
 theorem andThen_err {α β : Type} (c : UInt64) (s : SvmState) (f : α → SolanaM β) :
     andThen (.err c s) f = .err c s := rfl
 
+/-- simp rewrites only the step being run, never the rest of the program: a run is then evaluated in order, and a
+path that fails early does not unfold the code it never reaches. -/
+@[congr] theorem andThen_congr {α β : Type} {r r' : SvmStep α} (f : α → SolanaM β) (h : r = r') :
+    andThen r f = andThen r' f := h ▸ rfl
+
 /-! The register file kept small: a run's `set`s collapse and sort, so a long program reads registers through at
 most eleven updates instead of one per instruction. (For proofs that step with these in place of `set`.) -/
 
