@@ -30,6 +30,11 @@ root = "RefineEx"
 [[lean_lib]]
 name = "Kit"
 
+# Reference programs built from Kit, with their proofs (Phase 3)
+[[lean_lib]]
+name = "RefProgs"
+globs = ["RefProgs.+"]
+
 # The compiled program against its Lean source, proven (Phase 2): sBPF v3 as a definition, and its check
 # against leanClient's model
 [[lean_lib]]
