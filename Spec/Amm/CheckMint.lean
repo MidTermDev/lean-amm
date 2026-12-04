@@ -144,7 +144,7 @@ theorem checkMint_src (s : SvmState) (mint tp : UInt64) :
     ABI.accDataLenOffset, ABI.accDataOffset, UInt64.reduceAdd, ext_src s (mint + 88) (s.readU64 (mint + 80)) 64 166 64 rfl, h0, h1, h2, h3, h4, h5,
     h6, g1, g2, GE.ge, GT.gt, decide_eq_true_eq, beq_iff_eq, Bool.not_true, Bool.not_false, Bool.false_eq_true,
     ite_true, ite_false, not_true_eq_false, not_false_eq_true, ne_eq, Pure.pure, Err.illegalOwner,
-    Err.invalidAccountData, Err.uninitializedAccount] <;> first | rfl | simp | trace_state
+    Err.invalidAccountData, Err.uninitializedAccount] <;> first | rfl | simp
 
 /-- `checkMint` (354..400): the mint at r1, the token program at r2; on success it stores the mint's decimals, as a
 word, at r3. -/
