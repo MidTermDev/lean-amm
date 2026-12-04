@@ -57,8 +57,13 @@ def ${name} : Prog where
 
 @[simp] theorem ${name}_entry : ${name}.entry = ${entry} := rfl
 
-/-- The words decode to these instructions (checked by evaluation). -/
-theorem ${name}_insns : ${name}.insns = #[${insns.map((x, i) => '\n    ' + x).join(',')}] := by
-  decide +kernel
+/-- The decoded instructions. -/
+def ${name}Is : Array Insn := #[${insns.map((x) => '\n    ' + x).join(',')}]
+
+/-- The words decode to them (checked by evaluation). -/
+theorem ${name}_insns : ${name}.insns = ${name}Is := by decide +kernel
+
+/-! Each instruction, for \`simp\` to find by its index. -/
+${insns.map((x, i) => `@[simp high] theorem ${name}Is_${i} : ${name}Is.getD ${i} .bad = ${x} := by decide +kernel`).join('\n')}
 
 end Spec.Built`);

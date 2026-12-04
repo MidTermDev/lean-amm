@@ -58,7 +58,7 @@ refine-ex:
 	scripts/refine-ex.sh build/lsvm/cases $(IMAGE)
 	scripts/refine-ex.sh build/lsvm/mutated $(IMAGE)
 
-PROVEN = Noop:noop Counter:counter
+PROVEN = Noop:noop Counter:counter Vault:vault
 proven:
 	$(LAKE) build Examples
 	mkdir -p build/lsvm/build
