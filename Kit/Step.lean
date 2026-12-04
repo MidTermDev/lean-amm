@@ -43,4 +43,45 @@ theorem pure_ok {α : Type} {a b : α} {s s' : SvmState} (h : (pure a : SolanaM 
 @[simp] theorem rawLoadU8_apply (p : Ptr) (s : SvmState) : rawLoadU8 p s = .ok (s.readU8 p) s := rfl
 @[simp] theorem rawLoadU64_apply (p : Ptr) (s : SvmState) : rawLoadU64 p s = .ok (s.readU64 p) s := rfl
 
+/-- A successful load followed by `f` is `f` of the value loaded. -/
+theorem load8_ok {β : Type} {p : Ptr} {f : UInt8 → SolanaM β} {s s' : SvmState} {b : β}
+    (h : (rawLoadU8 p >>= f) s = .ok b s') : f (s.readU8 p) s = .ok b s' := h
+theorem load64_ok {β : Type} {p : Ptr} {f : UInt64 → SolanaM β} {s s' : SvmState} {b : β}
+    (h : (rawLoadU64 p >>= f) s = .ok b s') : f (s.readU64 p) s = .ok b s' := h
+
+/-! ## Failing without effect
+
+A step is `Atomic` when, if it fails, it returns the state it was given; it is `ReadOnly` when, if it
+succeeds, it does. A sequence of read-only steps ending in any atomic step is atomic: a program built
+that way either does all of its writes or none of them. -/
+
+def Atomic {α : Type} (m : SolanaM α) : Prop := ∀ s c s', m s = .err c s' → s' = s
+def ReadOnly {α : Type} (m : SolanaM α) : Prop := ∀ s a s', m s = .ok a s' → s' = s
+
+theorem Atomic.bind {α β : Type} {m : SolanaM α} {f : α → SolanaM β}
+    (hr : ReadOnly m) (ha : Atomic m) (hf : ∀ a, Atomic (f a)) : Atomic (m >>= f) := by
+  intro s c s' h
+  simp only [bind_apply] at h
+  cases hm : m s with
+  | ok a s1 => rw [hm] at h; rw [hr s a s1 hm] at h; exact hf a _ _ _ h
+  | err c1 s1 => rw [hm] at h; cases h; exact ha _ _ _ hm
+
+theorem Atomic.ite {α : Type} {c : Prop} [Decidable c] {m n : SolanaM α} (hm : Atomic m) (hn : Atomic n) :
+    Atomic (if c then m else n) := by
+  split <;> assumption
+
+theorem Atomic.of_eq_ok {α : Type} {m : SolanaM α} (h : ∀ s, ∃ a s', m s = .ok a s') : Atomic m := by
+  intro s c s' h'; obtain ⟨a, s1, e⟩ := h s; rw [e] at h'; cases h'
+
+theorem atomic_require (c : Bool) (e : UInt64) : Atomic (SolanaM.require c e) := by
+  intro s c' s' h; rw [require_apply] at h; split at h <;> cases h; rfl
+theorem readOnly_require (c : Bool) (e : UInt64) : ReadOnly (SolanaM.require c e) := by
+  intro s a s' h; rw [require_apply] at h; split at h <;> cases h; rfl
+theorem atomic_fail {α : Type} (e : UInt64) : Atomic (SolanaM.fail e : SolanaM α) := by
+  intro s c s' h; cases h; rfl
+theorem atomic_rawLoadU8 (p : Ptr) : Atomic (rawLoadU8 p) := Atomic.of_eq_ok fun _ => ⟨_, _, rfl⟩
+theorem readOnly_rawLoadU8 (p : Ptr) : ReadOnly (rawLoadU8 p) := by intro s a s' h; cases h; rfl
+theorem atomic_rawLoadU64 (p : Ptr) : Atomic (rawLoadU64 p) := Atomic.of_eq_ok fun _ => ⟨_, _, rfl⟩
+theorem readOnly_rawLoadU64 (p : Ptr) : ReadOnly (rawLoadU64 p) := by intro s a s' h; cases h; rfl
+
 end Kit

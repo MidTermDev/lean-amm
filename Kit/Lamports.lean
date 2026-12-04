@@ -94,4 +94,7 @@ theorem moveLamports_ok {src dst : AccountView} {amt : UInt64} {s s' : SvmState}
     · cases h
   · cases h
 
+theorem moveLamports_atomic (src dst : AccountView) (amt : UInt64) : Atomic (moveLamports src dst amt) :=
+  fun _ _ _ h => (moveLamports_err h).1
+
 end Kit

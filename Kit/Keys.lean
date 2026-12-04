@@ -68,4 +68,7 @@ theorem copyKey_ok {dst src : Ptr} {s s' : SvmState} {u : Unit} (hb : dst ≤ 0x
     rw [SvmState.mem_writeU64_outside _ _ _ _ b3 o3, SvmState.mem_writeU64_outside _ _ _ _ b2 o2,
       SvmState.mem_writeU64_outside _ _ _ _ b1 o1, SvmState.mem_writeU64_outside _ _ _ _ b0 o0]
 
+theorem copyKey_atomic (dst src : Ptr) : Atomic (copyKey dst src) :=
+  Atomic.of_eq_ok fun s => ⟨_, _, copyKey_eq dst src s⟩
+
 end Kit

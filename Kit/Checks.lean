@@ -96,4 +96,26 @@ theorem requireDistinct_ok {a b : AccountView} {err : UInt64} {s s' : SvmState} 
     (h : requireDistinct a b err s = .ok u s') : key s (a + 8) ≠ key s (b + 8) ∧ s' = s := by
   rw [requireDistinct_eq] at h; split at h <;> cases h; exact ⟨by assumption, rfl⟩
 
+theorem requireSigner_atomic (acc : AccountView) (err : UInt64) : Atomic (requireSigner acc err) := by
+  intro s c s' h; rw [requireSigner_eq] at h; split at h <;> cases h; rfl
+theorem requireWritable_atomic (acc : AccountView) (err : UInt64) : Atomic (requireWritable acc err) := by
+  intro s c s' h; rw [requireWritable_eq] at h; split at h <;> cases h; rfl
+theorem requireKey_atomic (acc : AccountView) (k : Ptr) (err : UInt64) : Atomic (requireKey acc k err) := by
+  intro s c s' h; rw [requireKey_eq] at h; split at h <;> cases h; rfl
+theorem requireOwner_atomic (acc : AccountView) (k : Ptr) (err : UInt64) : Atomic (requireOwner acc k err) := by
+  intro s c s' h; rw [requireOwner_eq] at h; split at h <;> cases h; rfl
+theorem requireDistinct_atomic (a b : AccountView) (err : UInt64) : Atomic (requireDistinct a b err) := by
+  intro s c s' h; rw [requireDistinct_eq] at h; split at h <;> cases h; rfl
+
+theorem requireSigner_readOnly (acc : AccountView) (err : UInt64) : ReadOnly (requireSigner acc err) :=
+  fun _ _ _ h => (requireSigner_ok h).2
+theorem requireWritable_readOnly (acc : AccountView) (err : UInt64) : ReadOnly (requireWritable acc err) :=
+  fun _ _ _ h => (requireWritable_ok h).2
+theorem requireKey_readOnly (acc : AccountView) (k : Ptr) (err : UInt64) : ReadOnly (requireKey acc k err) :=
+  fun _ _ _ h => (requireKey_ok h).2
+theorem requireOwner_readOnly (acc : AccountView) (k : Ptr) (err : UInt64) : ReadOnly (requireOwner acc k err) :=
+  fun _ _ _ h => (requireOwner_ok h).2
+theorem requireDistinct_readOnly (a b : AccountView) (err : UInt64) : ReadOnly (requireDistinct a b err) :=
+  fun _ _ _ h => (requireDistinct_ok h).2
+
 end Kit
