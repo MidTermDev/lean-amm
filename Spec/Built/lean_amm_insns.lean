@@ -1,4 +1,4 @@
-import Spec.MulDiv
+import Spec.Insns
 import Spec.Built.lean_amm
 
 /-! Each instruction of lean_amm.so, decoded one at a time (from the table scripts/spec-gen.mjs makes), for `simp`. -/

@@ -1,4 +1,5 @@
 import Spec.Calls
+import Spec.Insns
 
 /-!
 # lean-svm's multiply-and-divide, in any build
@@ -122,10 +123,6 @@ theorem mLo_fold (a b : UInt64) :
 theorem mHi_fold (a b : UInt64) : (a >>> (32 : UInt64)) * (b >>> (32 : UInt64)) +
     ((a &&& (4294967295 : UInt64)) * (b >>> (32 : UInt64))) >>> (32 : UInt64) +
     ((a >>> (32 : UInt64)) * (b &&& (4294967295 : UInt64))) >>> (32 : UInt64) + mMid a b >>> (32 : UInt64) = mHi a b := rfl
-
-/-- An instruction of a program, as decoded. -/
-theorem insns_getD (p : Prog) {k : Nat} (hk : k < p.code.size) : p.insns.getD k .bad = decode p.code k := by
-  simp [Prog.insns, Array.getD, hk]
 
 /-- Names the register file, so later steps refer to it rather than copy it. -/
 theorem regs_gen {is : Array Insn} {m : Mach} {o : Out} (h : Halts is m o) :
