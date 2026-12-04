@@ -172,6 +172,9 @@ macro "agree_tac " hag:term : tactic => `(tactic| (repeat (first
   | refine AgreeFrom.write32_left ?_ _ (by decide)
   | refine AgreeFrom.write8_left ?_ _ (by decide))))
 
+@[simp] theorem toU64_eq_nine (x : UInt8) : x.toUInt64 = 9 ↔ x = 9 := by
+  have := u8_toUInt64_eq x 9 (by decide); simpa using this
+
 /-! Reads of the input region pass through the build's stack writes. -/
 section push
 variable {e : SvmState} {p : UInt64}
@@ -211,7 +214,28 @@ theorem poolCheck_w64 {pool prog : UInt64} (hp : p.toNat + 8 ≤ inputStart.toNa
 theorem tokenProg_w64 {acc : UInt64} (hp : p.toNat + 8 ≤ inputStart.toNat) (v : UInt64) (ha : InInput acc) :
     tokenProg (e.writeU64 p v) acc = tokenProg e acc := tokenProg_agree (ag64 hp v) ha
 
+theorem inIn_add2 {a : UInt64} (ha : InInput a) (c d : UInt64) (hc : c.toNat ≤ 2 ^ 19) (hd : d.toNat ≤ 2 ^ 19) :
+    inputStart.toNat ≤ (a + c + d).toNat ∧ (a + c + d).toNat + 2 ^ 20 ≤ 2 ^ 64 := by
+  obtain ⟨h1, h2⟩ := ha; rw [UInt64.toNat_add, UInt64.toNat_add]; omega
+theorem rd8_w64x {c : UInt64} (hp : p.toNat + 8 ≤ inputStart.toNat) (v : UInt64) (hc : InInput c) (k j : UInt64)
+    (hk : k.toNat ≤ 2 ^ 19) (hj : j.toNat ≤ 2 ^ 19) : (e.writeU64 p v).readU8 (c + k + j) = e.readU8 (c + k + j) :=
+  readU8_agree (ag64 hp v) (inIn_add2 hc k j hk hj).1
+theorem rd16_w64x {c : UInt64} (hp : p.toNat + 8 ≤ inputStart.toNat) (v : UInt64) (hc : InInput c) (k j : UInt64)
+    (hk : k.toNat ≤ 2 ^ 19) (hj : j.toNat ≤ 2 ^ 19) : (e.writeU64 p v).readU16 (c + k + j) = e.readU16 (c + k + j) :=
+  readU16_agree (ag64 hp v) (inIn_add2 hc k j hk hj).1 (by have := inIn_add2 hc k j hk hj; omega)
+theorem rd64_w64x {c : UInt64} (hp : p.toNat + 8 ≤ inputStart.toNat) (v : UInt64) (hc : InInput c) (k j : UInt64)
+    (hk : k.toNat ≤ 2 ^ 19) (hj : j.toNat ≤ 2 ^ 19) : (e.writeU64 p v).readU64 (c + k + j) = e.readU64 (c + k + j) :=
+  readU64_agree (ag64 hp v) (inIn_add2 hc k j hk hj).1 (by have := inIn_add2 hc k j hk hj; omega)
+
 end push
+
+theorem ite_toNat_le {c : Prop} [Decidable c] {a b : UInt64} {n : Nat} (ha : a.toNat ≤ n) (hb : b.toNat ≤ n) :
+    (if c then a else b).toNat ≤ n := by split <;> assumption
+
+theorem u64_le_zero (x : UInt64) : x ≤ 0 ↔ x = 0 := by
+  constructor
+  · intro h; apply UInt64.toNat_inj.mp; have := UInt64.le_iff_toNat_le.mp h; simp at this ⊢; omega
+  · intro h; subst h; exact UInt64.le_refl _
 
 /-- Slots of the build's frame, read back through later writes (literal addresses). -/
 theorem rdlit64 (s : SvmState) (a b v : UInt64) (h : a + 8 ≤ b ∨ b + 8 ≤ a) (ha : a ≤ 0xFFFFFFFFFFFFFFF7)
@@ -224,25 +248,233 @@ theorem rdlit32 (s : SvmState) (a b : UInt64) (v : UInt32) (h : a + 4 ≤ b ∨ 
 
 set_option hygiene false in
 /-- One instruction of the build, its memory reads simplified. -/
-macro "bstep" "[" ts:Lean.Parser.Tactic.simpLemma,* "]" : tactic => `(tactic| (rw [halts_iff] at h; simp (disch := first | decide | assumption)
+macro "bstep" "[" ts:Lean.Parser.Tactic.simpLemma,* "]" : tactic => `(tactic| (rw [halts_iff] at h; simp (disch := first | decide | assumption | (apply ite_toNat_le <;> decide))
   [step, set_apply, Src.get, alu64, load, store, jumpTaken, set_set_same, Kit.readU64_writeU64_same, rdlit64, rdlit8,
-    rdlit32, rd8_w64, rd8_w64', rd8_w8, rd8_w32, rd16_w64, rd64_w64, Err.invalidArgument, Err.invalidInstructionData,
+    rdlit32, rd8_w64, rd8_w64', rd8_w8, rd8_w32, rd16_w64, rd64_w64, rd8_w64x, rd16_w64x, rd64_w64x, u64_le_zero,
+    u8_gt_one, u16_le_1000, ite_one_zero_ne, Err.invalidArgument, Err.invalidInstructionData,
     Err.invalidAccountData, Err.insufficientFunds, Err.incorrectProgramId, Err.missingRequiredSignature,
     Err.uninitializedAccount, Err.illegalOwner, Err.arithmeticOverflow, $ts,*] at h))
+
+theorem u8_bne (a b : UInt8) : (a != b) = !decide (a = b) := by
+  by_cases h : a = b <;> simp [h, bne]
+
+theorem fail_apply {α : Type} (c : UInt64) (s : SvmState) : (SolanaM.fail c : SolanaM α) s = .err c s := rfl
+theorem spure_apply {α : Type} (a : α) (s : SvmState) : SolanaM.pure a s = .ok a s := rfl
 
 /-- The source, run to its next step. -/
 macro "sstep" "[" ts:Lean.Parser.Tactic.simpLemma,* "]" : tactic => `(tactic| simp (config := { implicitDefEqProofs := false }) only
   [↓bind_apply, andThen_ok, andThen_err, SolanaM.require, SolanaM.pure, SolanaM.fail, Pure.pure, ite_true, ite_false,
-    Bool.false_eq_true, decide_eq_true_eq, rawLoadU8, rawLoadU16, rawLoadU64, beq_iff_eq, ABI.nonDupMarker, $ts,*])
+    Bool.false_eq_true, decide_eq_true_eq, rawLoadU8, rawLoadU16, rawLoadU64, beq_iff_eq, ABI.nonDupMarker, fail_apply,
+    spure_apply, u8_bne, Bool.not_eq_true', decide_eq_false_iff_not, not_true_eq_false, not_false_eq_true, decide_false, decide_true, Bool.and_false, Bool.and_true,
+    Bool.false_and, Bool.true_and,
+    loadU8, loadU16, loadU64, AccountView.dataPtr, ABI.accDataOffset, LeanAmm.offMintA, LeanAmm.offMintB,
+    LeanAmm.offVaultA, LeanAmm.offVaultB, LeanAmm.offResA, LeanAmm.offResB, LeanAmm.offDecA, LeanAmm.offDecB, LeanAmm.offFee,
+    LeanAmm.offBump, LeanAmm.offVirtA, LeanAmm.offVirtB, LeanAmm.offAuth, $ts,*])
 
 /-- `sstep`, at a hypothesis. -/
 macro "sstep_at " x:ident : tactic => `(tactic| simp (config := { implicitDefEqProofs := false }) only
   [↓bind_apply, andThen_ok, andThen_err, SolanaM.require, SolanaM.pure, SolanaM.fail, Pure.pure, ite_true, ite_false,
-    Bool.false_eq_true, decide_eq_true_eq, rawLoadU8, rawLoadU16, rawLoadU64, beq_iff_eq, ABI.nonDupMarker] at $x:ident)
+    Bool.false_eq_true, decide_eq_true_eq, rawLoadU8, rawLoadU16, rawLoadU64, beq_iff_eq, ABI.nonDupMarker, fail_apply,
+    spure_apply, u8_bne, Bool.not_eq_true', decide_eq_false_iff_not, not_true_eq_false, not_false_eq_true, decide_false, decide_true, Bool.and_false, Bool.and_true,
+    Bool.false_and, Bool.true_and,
+    loadU8, loadU16, loadU64, AccountView.dataPtr, ABI.accDataOffset, LeanAmm.offMintA, LeanAmm.offMintB,
+    LeanAmm.offVaultA, LeanAmm.offVaultB, LeanAmm.offResA, LeanAmm.offResB, LeanAmm.offDecA, LeanAmm.offDecB, LeanAmm.offFee,
+    LeanAmm.offBump, LeanAmm.offVirtA, LeanAmm.offVirtB, LeanAmm.offAuth] at $x:ident)
+
+/-- The build's two-way selection of a constant: `r := cond ? B : A` (a jump over one move, a jump past the other). -/
+theorem sel2 {pc d r : Nat} {op A B : UInt64} {reg : Nat → UInt64} {fs : List Frame} {env : SvmState} {o : Out}
+    (h0 : Built.lean_amm.insns.getD pc .bad = .jmp true op d (.imm 0) (pc + 3))
+    (h1 : Built.lean_amm.insns.getD (pc + 1) .bad = .alu true 0xb0 r (.imm A))
+    (h2 : Built.lean_amm.insns.getD (pc + 2) .bad = .ja (pc + 4))
+    (h3 : Built.lean_amm.insns.getD (pc + 3) .bad = .alu true 0xb0 r (.imm B))
+    (h : Halts is ⟨reg, pc, fs, env⟩ o) :
+    Halts is ⟨set reg r (if jumpTaken op (reg d) 0 then B else A), pc + 4, fs, env⟩ o := by
+  rw [halts_iff] at h; simp [step, h0, Src.get] at h
+  by_cases hj : jumpTaken op (reg d) 0 = true
+  · simp only [hj, ite_true] at h ⊢
+    rw [halts_iff] at h; simp [step, h3, Src.get, alu64] at h
+    exact h
+  · simp only [hj, Bool.false_eq_true, ite_false] at h ⊢
+    rw [halts_iff] at h; simp [step, h1, Src.get, alu64] at h
+    rw [halts_iff] at h; simp [step, h2] at h
+    exact h
+
+/-- The swap's `aToB` flag in r7: 1 when r8 is 0, else 0. -/
+theorem sel1 {pc : Nat} {reg : Nat → UInt64} {fs : List Frame} {env : SvmState} {o : Out}
+    (h0 : Built.lean_amm.insns.getD pc .bad = .alu true 0xb0 5 (.imm 0))
+    (h1 : Built.lean_amm.insns.getD (pc + 1) .bad = .alu true 0xb0 7 (.imm 1))
+    (h2 : Built.lean_amm.insns.getD (pc + 2) .bad = .jmp true 0x10 8 (.reg 5) (pc + 4))
+    (h3 : Built.lean_amm.insns.getD (pc + 3) .bad = .alu true 0xb0 7 (.imm 0))
+    (h : Halts is ⟨reg, pc, fs, env⟩ o) :
+    Halts is ⟨set (set reg 5 0) 7 (if reg 8 = 0 then 1 else 0), pc + 4, fs, env⟩ o := by
+  rw [halts_iff] at h; simp [step, h0, Src.get, alu64] at h
+  rw [halts_iff] at h; simp [step, h1, Src.get, alu64] at h
+  rw [halts_iff] at h; simp [step, h2, Src.get, jumpTaken, set_apply] at h
+  by_cases hj : reg 8 = 0
+  · simp only [hj, ite_true] at h ⊢
+    exact h
+  · simp only [hj, ite_false] at h ⊢
+    rw [halts_iff] at h; simp [step, h3, Src.get, alu64] at h
+    have e : set (set (set reg 5 0) 7 1) 7 0 = set (set reg 5 0) 7 0 := set_set_same _ _ _ _
+    rw [e] at h; exact h
+
+theorem u8_gt_one (x : UInt8) : x.toUInt64 > 1 ↔ 1 < x := by
+  simp [UInt64.lt_iff_toNat_lt, UInt8.lt_iff_toNat_lt]
+
+theorem u16_le_1000 (x : UInt16) : x.toUInt64 ≤ 1000 ↔ x ≤ 1000 := by
+  simp [UInt64.le_iff_toNat_le, UInt16.le_iff_toNat_le]
+
+theorem ite_one_zero_ne (c : Prop) [Decidable c] : ((if c then (1 : UInt64) else 0) != 0) = decide c := by
+  by_cases h : c <;> simp [h]
+
+theorem below_rd {m env : SvmState} {p : UInt64} (hb : Below m env p) (A : UInt64) (hA : A.toNat + 8 ≤ p.toNat)
+    (hp : p.toNat + 8 < 2 ^ 64) : m.readU64 A = env.readU64 A :=
+  Kit.readU64_congr fun k hk => hb.2 _ (fun j hj e => by
+    have hk' := UInt64.lt_iff_toNat_lt.mp hk; simp at hk'
+    have := congrArg UInt64.toNat e
+    rw [UInt64.toNat_add, UInt64.toNat_add] at this; omega)
+
+theorem below_agree {m env : SvmState} {p : UInt64} (hb : Below m env p) (hp : p.toNat + 8 ≤ inputStart.toNat) :
+    AgreeFrom inputStart m env := fun x hx => hb.2 x (fun j hj e => by
+      have := congrArg UInt64.toNat e; rw [UInt64.toNat_add] at this
+      have := inputStart.toNat_lt; omega)
+
+theorem below_cpi {m env : SvmState} {p : UInt64} (hb : Below m env p) : m.cpiHandler = env.cpiHandler := by
+  rw [← hb.1]
+
+theorem len_agree {t s : SvmState} (h : AgreeFrom inputStart t s) {a : UInt64} (ha : InInput a) {M : Nat}
+    (hl : (s.readU64 (a + 80)).toNat ≤ M) : (t.readU64 (a + 80)).toNat ≤ M := by
+  rw [readU64_agree h (inIn_add ha 80 (by decide)).1 (by have := inIn_add ha 80 (by decide); omega)]; exact hl
 
 theorem runEntry_fin (m : SolanaM Unit) (s : SvmState) (f : Frame) (o : Out) :
     (∃ e', Returns is f [] (m.runEntry s).1 e' o ∧ AgreeFrom inputStart e' (m.runEntry s).2) ↔ Fin f o (m s) := by
   unfold Fin SolanaM.runEntry; cases m s <;> rfl
 
+
+/-! ## The signer seeds of the swap's signed transfer -/
+
+/-- Signer seeds laid out as lean-svm's `tokenTransferCheckedSigned` lays them out from `b`: one signer at `b + 88`, its
+three seeds at `b + 40` (a 4-byte tag at `b + 32`, a 32-byte key, a bump byte at `b + 36`). -/
+theorem seedView_layout {M : UInt64 → UInt8} {b key : UInt64} {t0 t1 t2 t3 bp : UInt8}
+    (h1 : memReadU64 M (b + 88) = b + 40) (h2 : memReadU64 M (b + 96) = 3)
+    (h3 : memReadU64 M (b + 40) = b + 32) (h4 : memReadU64 M (b + 48) = 4)
+    (h5 : memReadU64 M (b + 56) = key) (h6 : memReadU64 M (b + 64) = 32)
+    (h7 : memReadU64 M (b + 72) = b + 36) (h8 : memReadU64 M (b + 80) = 1)
+    (m0 : M (b + 32) = t0) (m1 : M (b + 33) = t1) (m2 : M (b + 34) = t2) (m3 : M (b + 35) = t3)
+    (m4 : M (b + 36) = bp) :
+    seedView M (b + 88) 1 = [[[t0, t1, t2, t3], bytesAt M key 32, [bp]]] := by
+  have r1 : List.range (UInt64.toNat 1) = [0] := rfl
+  have r3 : List.range (UInt64.toNat 3) = [0, 1, 2] := rfl
+  have r4 : List.range (UInt64.toNat 4) = [0, 1, 2, 3] := rfl
+  have r1' : List.range (UInt64.toNat 1) = [0] := rfl
+  have u32 : UInt64.toNat 32 = 32 := rfl
+  have n0 : Nat.toUInt64 0 = 0 := rfl
+  have n1 : Nat.toUInt64 1 = 1 := rfl
+  have n2 : Nat.toUInt64 2 = 2 := rfl
+  have n3 : Nat.toUInt64 3 = 3 := rfl
+  unfold seedView
+  simp only [r1, List.map_cons, List.map_nil, n0, UInt64.reduceMul, UInt64.add_zero, UInt64.add_assoc,
+    UInt64.reduceAdd, h1, h2, r3, n1, n2]
+  simp only [h3, h4, h5, h6, h7, h8, u32]
+  unfold bytesAt
+  simp only [r4, r1', List.map_cons, List.map_nil, n0, n1, n2, n3, UInt64.add_zero, UInt64.add_assoc, UInt64.reduceAdd,
+    m0, m1, m2, m3, m4]
+
+theorem memReadU64_congr {m' M : UInt64 → UInt8} {a : UInt64} (h : ∀ k : UInt64, k < 8 → m' (a + k) = M (a + k)) :
+    memReadU64 m' a = memReadU64 M a :=
+  Kit.readU64_congr (s := { mem := M }) (s' := { mem := m' }) h
+
+theorem seedsOutside_layout {M : UInt64 → UInt8} {b key lo hi : UInt64} {t0 t1 t2 t3 bp : UInt8}
+    (h1 : memReadU64 M (b + 88) = b + 40) (h2 : memReadU64 M (b + 96) = 3)
+    (h3 : memReadU64 M (b + 40) = b + 32) (h4 : memReadU64 M (b + 48) = 4)
+    (h5 : memReadU64 M (b + 56) = key) (h6 : memReadU64 M (b + 64) = 32)
+    (h7 : memReadU64 M (b + 72) = b + 36) (h8 : memReadU64 M (b + 80) = 1)
+    (m0 : M (b + 32) = t0) (m1 : M (b + 33) = t1) (m2 : M (b + 34) = t2) (m3 : M (b + 35) = t3)
+    (m4 : M (b + 36) = bp) (hb : b.toNat + 104 < 2 ^ 64) (hk : key.toNat + 32 < 2 ^ 64)
+    (hbo : b.toNat + 104 ≤ lo.toNat ∨ hi.toNat ≤ b.toNat + 32)
+    (hko : key.toNat + 32 ≤ lo.toNat ∨ hi.toNat ≤ key.toNat) :
+    SeedsOutside M (b + 88) lo hi := by
+  intro m' hm
+  have hbk : ∀ c : UInt64, 32 ≤ c.toNat → c.toNat < 104 → m' (b + c) = M (b + c) := fun c h1 h2 =>
+    hm _ (by rw [UInt64.toNat_add]; omega)
+  have rd : ∀ c : UInt64, 32 ≤ c.toNat → c.toNat + 8 ≤ 104 → memReadU64 m' (b + c) = memReadU64 M (b + c) :=
+    fun c h1 h2 => memReadU64_congr fun k hk => by
+      have := UInt64.lt_iff_toNat_lt.mp hk; simp at this
+      rw [UInt64.add_assoc]; exact hbk _ (by rw [UInt64.toNat_add]; omega) (by rw [UInt64.toNat_add]; omega)
+  rw [seedView_layout h1 h2 h3 h4 h5 h6 h7 h8 m0 m1 m2 m3 m4,
+    seedView_layout (M := m') (by rw [rd 88 (by decide) (by decide), h1]) (by rw [rd 96 (by decide) (by decide), h2])
+      (by rw [rd 40 (by decide) (by decide), h3]) (by rw [rd 48 (by decide) (by decide), h4])
+      (by rw [rd 56 (by decide) (by decide), h5]) (by rw [rd 64 (by decide) (by decide), h6])
+      (by rw [rd 72 (by decide) (by decide), h7]) (by rw [rd 80 (by decide) (by decide), h8])
+      (by rw [hbk 32 (by decide) (by decide), m0]) (by rw [hbk 33 (by decide) (by decide), m1])
+      (by rw [hbk 34 (by decide) (by decide), m2]) (by rw [hbk 35 (by decide) (by decide), m3])
+      (by rw [hbk 36 (by decide) (by decide), m4])]
+  congr 3
+  unfold bytesAt
+  apply List.map_congr_left
+  intro i hi
+  have := List.mem_range.mp hi
+  exact hm _ (by rw [UInt64.toNat_add]; simp; omega)
+
+/-! ## The source's transfers -/
+
+theorem ttc_src (tp src mint dst auth amt : UInt64) (dec : UInt8) (t : SvmState) :
+    CPI.tokenTransferChecked tp src mint dst auth amt dec t =
+      Kit.cpiExecTC tp (t.stackSp - 32) amt dec 0
+        ((((({ t with stackSp := t.stackSp - 32 } : SvmState).writeU64 (t.stackSp - 32 + 0) src).writeU64
+          (t.stackSp - 32 + 8) mint).writeU64 (t.stackSp - 32 + 16) dst).writeU64 (t.stackSp - 32 + 24) auth) := by
+  rw [Kit.tokenTransferChecked_eq]
+  simp (config := { implicitDefEqProofs := false }) only [↓bind_apply, stackAlloc, rawStackAlloc, storeU64,
+    rawStoreU64, andThen_ok, UInt64.reduceAdd, UInt64.reduceAnd]
+
+theorem ttcs_src (tp src mint dst pda amt : UInt64) (dec : UInt8) (tag : UInt32) (key : UInt64) (bump : UInt8)
+    (t : SvmState) :
+    CPI.tokenTransferCheckedSigned tp src mint dst pda amt dec tag key bump t =
+      Kit.cpiExecTC tp (t.stackSp - 104) amt dec (t.stackSp - 104 + 88)
+        ((((((((((((((({ t with stackSp := t.stackSp - 104 } : SvmState).writeU64 (t.stackSp - 104 + 0) src).writeU64
+          (t.stackSp - 104 + 8) mint).writeU64 (t.stackSp - 104 + 16) dst).writeU64 (t.stackSp - 104 + 24) pda).writeU32
+          (t.stackSp - 104 + 32 + 0) tag).writeU8 (t.stackSp - 104 + 32 + 4) bump).writeU64
+          (t.stackSp - 104 + 40 + 0) (t.stackSp - 104 + 32)).writeU64 (t.stackSp - 104 + 40 + 8) 4).writeU64
+          (t.stackSp - 104 + 40 + 16) key).writeU64 (t.stackSp - 104 + 40 + 24) 32).writeU64 (t.stackSp - 104 + 40 + 32)
+          (t.stackSp - 104 + 32 + 4)).writeU64 (t.stackSp - 104 + 40 + 40) 1).writeU64 (t.stackSp - 104 + 88 + 0)
+          (t.stackSp - 104 + 40)).writeU64 (t.stackSp - 104 + 88 + 8) 3) := by
+  rw [Kit.tokenTransferCheckedSigned_eq]
+  simp (config := { implicitDefEqProofs := false }) only [↓bind_apply, stackAlloc, rawStackAlloc, storeU64, storeU32,
+    storeU8, rawStoreU64, rawStoreU32, rawStoreU8, andThen_ok, UInt64.reduceAdd, UInt64.reduceAnd]
+
+set_option maxRecDepth 20000 in
+theorem tcBuf_stackSp (m : SvmState) (b tp src mint dst auth amt : UInt64) (dec : UInt8) :
+    (tcBuf m b tp src mint dst auth amt dec).stackSp = m.stackSp := rfl
+
+theorem sysInvoke_ok (a b c d e : UInt64) (s : SvmState) : ∃ rc t, sysInvokeSignedC a b c d e s = .ok rc t := by
+  unfold sysInvokeSignedC
+  split
+  · exact ⟨_, _, rfl⟩
+  · dsimp only; split <;> exact ⟨_, _, rfl⟩
+
+/-- The source's `cpiExecTC` ends in success, or in its invocation's nonzero code; either way its handler is the
+state's own and its stack pointer 344 below. -/
+theorem cpiExecTC_cases (tp accs amt : UInt64) (dec : UInt8) (sig : UInt64) (s : SvmState) :
+    ((Kit.cpiExecTC tp accs amt dec sig s = .ok () (after (Kit.cpiExecTC tp accs amt dec sig s)) ∧
+        code (Kit.cpiExecTC tp accs amt dec sig s) = 0) ∨
+      (Kit.cpiExecTC tp accs amt dec sig s =
+          .err (code (Kit.cpiExecTC tp accs amt dec sig s)) (after (Kit.cpiExecTC tp accs amt dec sig s)) ∧
+        code (Kit.cpiExecTC tp accs amt dec sig s) ≠ 0)) ∧
+    (after (Kit.cpiExecTC tp accs amt dec sig s)).cpiHandler = s.cpiHandler ∧
+    (after (Kit.cpiExecTC tp accs amt dec sig s)).stackSp = s.stackSp - 344 := by
+  rw [cpiExecTC_eq]
+  obtain ⟨rc, t, hI⟩ := sysInvoke_ok (s.stackSp - 344) (s.stackSp - 344 + 104) 4 sig (if (sig == 0) = true then 0 else 1)
+    (tcBuf { s with stackSp := s.stackSp - 344 } (s.stackSp - 344) tp (s.readU64 accs) (s.readU64 (accs + 8))
+      (s.readU64 (accs + 16)) (s.readU64 (accs + 24)) amt dec)
+  obtain ⟨e1, e2⟩ := Kit.sysInvokeSignedC_fields hI
+  rw [tcBuf_cpiHandler] at e2
+  have e1' : t.stackSp = s.stackSp - 344 := by rw [e1, tcBuf_stackSp]
+  rw [hI]
+  simp only [andThen_ok, SolanaM.require]
+  by_cases h0 : rc = 0
+  · subst h0; simp only [beq_self_eq_true, ite_true, SolanaM.pure, after, code, true_and, e2, e1']; simp
+  · have : (rc == 0) = false := by simpa using h0
+    simp only [this, Bool.false_eq_true, ite_false, SolanaM.fail, after, code, e2, e1', and_true]
+    simp [h0]
 
 end Spec.Amm
