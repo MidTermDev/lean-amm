@@ -30,6 +30,11 @@ root = "RefineEx"
 [[lean_lib]]
 name = "Kit"
 
+# The live AMM's instructions proven with Kit: fund safety of a swap
+[[lean_lib]]
+name = "AmmProofs"
+globs = ["AmmProofs.+"]
+
 # Reference programs built from Kit, with their proofs (Phase 3)
 [[lean_lib]]
 name = "RefProgs"
