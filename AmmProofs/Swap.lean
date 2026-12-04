@@ -198,6 +198,7 @@ theorem swap_ok {a0 : AccountView} {progId ixPtr ixLen : UInt64} {s s' : SvmStat
     (key_of_frame F1 fun k hk => by fr_omega)
     (by unfold Apart; fr_omega)
     (by rw [rd_of_frame F1 (fun k hk => by fr_omega), rd_of_frame F1 (fun k hk => by fr_omega)]; exact ⟨hm1, hm2⟩)
+    (fun _ _ => trivial)
     ht1
   obtain ⟨c1a, c1b, c1c, c1d, b1a, b1b, b1c, b1d, F2⟩ := T1
   have s1N : (s1.stackSp - 376).toNat + 376 = s1.stackSp.toNat := by
@@ -225,6 +226,7 @@ theorem swap_ok {a0 : AccountView} {progId ixPtr ixLen : UInt64} {s s' : SvmStat
     (key_of_frame G2 fun k hk => by fr_omega)
     (by unfold Apart; fr_omega)
     (by rw [rd_of_frame G2 (fun k hk => by fr_omega), rd_of_frame G2 (fun k hk => by fr_omega)]; exact ⟨hm3, hm4⟩)
+    (fun _ _ => trivial)
     ht2
   obtain ⟨c2a, c2b, c2c, c2d, b2a, b2b, b2c, b2d, F3⟩ := T2
   have s2M : (s2.stackSp - 448).toNat + 448 = s2.stackSp.toNat := by

@@ -224,6 +224,7 @@ theorem withdraw_ok {a0 : AccountView} {progId ixPtr ixLen : UInt64} {s s' : Svm
     (key_of_frame G2 fun k hk => by fr_omega)
     (by unfold Apart; fr_omega)
     (by rw [rd_of_frame G2 (fun k hk => by fr_omega), rd_of_frame G2 (fun k hk => by fr_omega)]; exact ⟨hm1, hm3⟩)
+    (fun _ _ => trivial)
     htA
   obtain ⟨ac1, ac2, ac3, -, ab1, ab2, ab3, -, F3⟩ := TA
   have s2M : (s2.stackSp - 448).toNat + 448 = s2.stackSp.toNat := by
@@ -242,6 +243,7 @@ theorem withdraw_ok {a0 : AccountView} {progId ixPtr ixLen : UInt64} {s s' : Svm
     (key_of_frame G3 fun k hk => by fr_omega)
     (by unfold Apart; fr_omega)
     (by rw [rd_of_frame G3 (fun k hk => by fr_omega), rd_of_frame G3 (fun k hk => by fr_omega)]; exact ⟨hm2, hm4⟩)
+    (fun _ _ => trivial)
     htB
   obtain ⟨bc1', bc2', bc3', -, bb1', bb2', bb3', -, F4⟩ := TB
   have s3M : (s3.stackSp - 448).toNat + 448 = s3.stackSp.toNat := by
@@ -395,6 +397,7 @@ theorem depositTail_ok {s S s' : SvmState} {l : Liquidity} {progA0 progB0 : Acco
     (key_of_frame F0 fun k hk => by fr_omega)
     (by unfold Apart; fr_omega)
     (by rw [rd_of_frame F0 (fun k hk => by fr_omega), rd_of_frame F0 (fun k hk => by fr_omega)]; exact ⟨hm3, hm1⟩)
+    (fun _ _ => trivial)
     htA
   obtain ⟨-, -, -, -, ab1, ab2, ab3, -, F1⟩ := TA
   have SN : (S.stackSp - 376).toNat + 376 = S.stackSp.toNat := by
@@ -412,6 +415,7 @@ theorem depositTail_ok {s S s' : SvmState} {l : Liquidity} {progA0 progB0 : Acco
     (key_of_frame G1 fun k hk => by fr_omega)
     (by unfold Apart; fr_omega)
     (by rw [rd_of_frame G1 (fun k hk => by fr_omega), rd_of_frame G1 (fun k hk => by fr_omega)]; exact ⟨hm4, hm2⟩)
+    (fun _ _ => trivial)
     htB
   obtain ⟨-, -, -, -, bb1, bb2, bb3, -, F2⟩ := TB
   have s1M : (s1.stackSp - 376).toNat + 376 = s1.stackSp.toNat := by

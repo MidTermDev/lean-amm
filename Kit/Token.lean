@@ -50,12 +50,18 @@ def TransferCheckedDone (mem : Mem) (inv : CpiInvocation) (src mint dst auth : C
         (rd mem (dst.dataPtr + 64) + rd mem (inv.dataPtr + 1))).mem
 
 /-- The token program's `TransferChecked`, as a property of a call handler. -/
-def TransferCheckedSpec (h : Mem → CpiInvocation → UInt64 × Mem) (tokenProgram : UInt64 × UInt64 × UInt64 × UInt64) :
-    Prop :=
+def TransferCheckedSpecFor (P : Mem → UInt64 → UInt64 → Prop) (h : Mem → CpiInvocation → UInt64 × Mem)
+    (tokenProgram : UInt64 × UInt64 × UInt64 × UInt64) : Prop :=
   ∀ mem inv src mint dst auth rest,
     key { mem := mem } inv.progKeyPtr = tokenProgram → 10 ≤ inv.dataLen → mem inv.dataPtr = 12 →
-    inv.infos = src :: mint :: dst :: auth :: rest → (h mem inv).1 = 0 →
+    inv.infos = src :: mint :: dst :: auth :: rest → P mem mint.dataPtr mint.dataLen → (h mem inv).1 = 0 →
     TransferCheckedDone mem inv src mint dst auth (h mem inv).2
+
+/-- The spec for every mint. `TransferCheckedSpecFor P` asks it only for mints whose data satisfy `P` (given the
+memory, the mint's data pointer and its length): a weaker assumption, for token programs that behave as
+described only for some mints (Token-2022, for mints without fee or hook extensions). -/
+abbrev TransferCheckedSpec (h : Mem → CpiInvocation → UInt64 × Mem) (tokenProgram : UInt64 × UInt64 × UInt64 × UInt64) :
+    Prop := TransferCheckedSpecFor (fun _ _ _ => True) h tokenProgram
 
 private theorem writable_balance {m' : Mem} {info : CpiAccountInfo} {infos : List CpiAccountInfo} {k : UInt64}
     (hin : info ∈ infos) (hw : info.isWritable = true) (hl : 165 ≤ info.dataLen)
@@ -78,14 +84,14 @@ checks held of the caller's memory, the source's balance went down and the desti
 amount, their total is unchanged, and no byte outside the two balances changed. -/
 theorem sysInvokeSignedC_transferChecked {ixPtr infosPtr infosLen seedsPtr seedsLen : UInt64} {s s' : SvmState}
     {tokenProgram : UInt64 × UInt64 × UInt64 × UInt64} {inv : CpiInvocation} {src mint dst auth : CpiAccountInfo}
-    {rest : List CpiAccountInfo}
-    (hT : TransferCheckedSpec s.cpiHandler tokenProgram)
+    {rest : List CpiAccountInfo} {P : Mem → UInt64 → UInt64 → Prop}
+    (hT : TransferCheckedSpecFor P s.cpiHandler tokenProgram)
     (h : sysInvokeSignedC ixPtr infosPtr infosLen seedsPtr seedsLen s = .ok 0 s')
     (hinv : inv = decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen)
     (hprog : key s inv.progKeyPtr = tokenProgram) (hlen : 10 ≤ inv.dataLen)
     (hop : s.mem inv.dataPtr = 12) (hinfos : inv.infos = src :: mint :: dst :: auth :: rest)
     (hap : Apart (src.dataPtr + 64) (dst.dataPtr + 64))
-    (hmax : src.dataLen ≤ 10485760 ∧ dst.dataLen ≤ 10485760) :
+    (hmax : src.dataLen ≤ 10485760 ∧ dst.dataLen ≤ 10485760) (hP : P s.mem mint.dataPtr mint.dataLen) :
     bytesAt s.mem src.dataPtr 32 = bytesAt s.mem mint.keyPtr 32 ∧
     bytesAt s.mem dst.dataPtr 32 = bytesAt s.mem mint.keyPtr 32 ∧
     bytesAt s.mem (src.dataPtr + 32) 32 = bytesAt s.mem auth.keyPtr 32 ∧
@@ -109,7 +115,7 @@ theorem sysInvokeSignedC_transferChecked {ixPtr infosPtr infosLen seedsPtr seeds
     · rename_i hrc
       have h0 : (s.cpiHandler s.mem inv).1 = 0 := by simpa using hrc
       obtain ⟨hm1, hm2, how, hdec, hws, hwd, hls, hld, hle, hov, hm'⟩ :=
-        hT s.mem inv src mint dst auth rest hprog hlen hop hinfos h0
+        hT s.mem inv src mint dst auth rest hprog hlen hop hinfos hP h0
       simp only [SvmStep.ok.injEq] at h
       obtain ⟨-, rfl⟩ := h
       -- the state the handler proposes, as an `SvmState`

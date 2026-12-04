@@ -584,6 +584,7 @@ theorem openCurve_ok {a0 : AccountView} {progId ixPtr ixLen : UInt64} {s s' : Sv
     (key_of_frame F1 fun k hk => by fr_omega)
     (by unfold Apart; fr_omega)
     (by rw [rd_of_frame F1 (fun k hk => by fr_omega), rd_of_frame F1 (fun k hk => by fr_omega)]; exact ⟨hmc, hmv⟩)
+    (fun _ _ => trivial)
     ht
   obtain ⟨-, -, tc3, -, tb1, tb2, tb3, -, F2⟩ := T1
   have s1M : (s1.stackSp - 376).toNat + 376 = s1.stackSp.toNat := by
