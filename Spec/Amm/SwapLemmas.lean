@@ -477,4 +477,164 @@ theorem cpiExecTC_cases (tp accs amt : UInt64) (dec : UInt8) (sig : UInt64) (s :
     simp only [this, Bool.false_eq_true, ite_false, SolanaM.fail, after, code, e2, e1', and_true]
     simp [h0]
 
+theorem lt4_cases {x : UInt64} (h : x < 4) : x = 0 ∨ x = 1 ∨ x = 2 ∨ x = 3 := by
+  have := UInt64.lt_iff_toNat_lt.mp h; simp at this
+  rcases (by omega : x.toNat = 0 ∨ x.toNat = 1 ∨ x.toNat = 2 ∨ x.toNat = 3) with h | h | h | h <;>
+  simp [← UInt64.toNat_inj, h]
+
+/-- A slot below a callee's frame, read after the call (the callee keeps the caller's stack). -/
+theorem fr_rd {m' m : SvmState} {T : Nat} (hfr : ∀ x : UInt64, x.toNat + 384 < T → m'.mem x = m.mem x)
+    (A : UInt64) (hA : A.toNat + 8 + 384 ≤ T) : m'.readU64 A = m.readU64 A :=
+  Kit.readU64_congr fun k hk => hfr _ (by
+    have := UInt64.lt_iff_toNat_lt.mp hk; simp at this; rw [UInt64.toNat_add]; omega)
+
+/-- A slot read after a store into the pool's data. -/
+theorem rd_w64_in {e : SvmState} {c v : UInt64} (hc : InInput c) (k j : UInt64) (hk : k.toNat ≤ 2 ^ 19)
+    (hj : j.toNat ≤ 2 ^ 19) (A : UInt64) (hA : A.toNat + 8 ≤ inputStart.toNat) :
+    (e.writeU64 (c + k + j) v).readU64 A = e.readU64 A := by
+  have := inIn_add2 hc k j hk hj
+  have hin := inputStart.toNat_lt
+  exact Kit.readU64_writeU64_disjoint _ _ _ _
+    (Or.inr (UInt64.le_iff_toNat_le.mpr (by rw [UInt64.toNat_add]; simp only [UInt64.reduceToNat]; omega)))
+    (UInt64.le_iff_toNat_le.mpr (by simp only [UInt64.reduceToNat]; omega))
+    (UInt64.le_iff_toNat_le.mpr (by simp only [UInt64.reduceToNat]; omega))
+
+/-! ## Accounts apart
+
+The accounts lie one after another: each starts at least its data and 10336 bytes after the one before it, so a
+called program writing back into one (its fields from `+ 40`, its data up to 10240 bytes beyond its length) does not
+touch another's length. -/
+
+/-- `y` lies past `x`'s fields, data and the 10240 bytes its data may grow by. -/
+def Gap (s : SvmState) (x y : UInt64) : Prop := x.toNat + (s.readU64 (x + 80)).toNat + 10336 ≤ y.toNat
+
+theorem and_mask8 (n : Nat) (hn : n < 2 ^ 64) : n &&& (2 ^ 64 - 8) = n / 2 ^ 3 * 2 ^ 3 := by
+  have h1 : (2 ^ 64 - 8 : Nat) = (2 ^ 61 - 1) * 2 ^ 3 := by decide
+  rw [h1]
+  apply Nat.eq_of_testBit_eq; intro j
+  rw [Nat.testBit_and, Nat.testBit_mul_two_pow, Nat.testBit_two_pow_sub_one, Nat.testBit_mul_two_pow,
+    Nat.testBit_div_two_pow]
+  by_cases h : 3 ≤ j
+  · simp only [h, decide_true, Bool.true_and, Nat.sub_add_cancel h]
+    by_cases hj : j - 3 < 61
+    · simp [hj]
+    · simp only [hj, decide_false, Bool.and_false]
+      rw [Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le hn (Nat.pow_le_pow_right (by decide) (by omega)))]
+  · simp [h]
+
+theorem gap_of_next {s : SvmState} {x : UInt64} (hx : InInput x) (hd : s.readU8 x = 255)
+    (hl : (s.readU64 (x + 80)).toNat ≤ 10485760) : Gap s x (nextAcc s x) := by
+  unfold Gap nextAcc
+  simp only [hd, ite_true]
+  generalize s.readU64 (x + 80) = L at *
+  obtain ⟨h1, h2⟩ := hx
+  have hL : (L + 10343).toNat = L.toNat + 10343 := by rw [UInt64.toNat_add]; simp; omega
+  have hm : ((L + 10343) &&& 0xFFFFFFFFFFFFFFF8).toNat = (L.toNat + 10343) / 2 ^ 3 * 2 ^ 3 := by
+    rw [UInt64.toNat_and, hL, show (0xFFFFFFFFFFFFFFF8 : UInt64).toNat = 2 ^ 64 - 8 by decide]
+    exact and_mask8 _ (by omega)
+  rw [UInt64.toNat_add, hm]
+  have := Nat.div_mul_le_self (L.toNat + 10343) (2 ^ 3)
+  have := Nat.lt_div_mul_add (a := L.toNat + 10343) (b := 2 ^ 3) (by decide)
+  omega
+
+theorem gap_agree {t s : SvmState} (h : AgreeFrom inputStart t s) {x y : UInt64} (hx : InInput x) (hg : Gap s x y) :
+    Gap t x y := by
+  unfold Gap at *
+  rw [readU64_agree h (inIn_add hx 80 (by decide)).1 (by have := inIn_add hx 80 (by decide); omega)]; exact hg
+
+/-- Gaps add up along the walk. -/
+theorem Gap.trans {s : SvmState} {x y z : UInt64} (h1 : Gap s x y) (h2 : Gap s y z) : Gap s x z := by
+  unfold Gap at *; omega
+
+/-- `a` lies outside what a called program may write back into the account at `x`. -/
+def Away (S : SvmState) (a x : UInt64) : Prop :=
+  a.toNat < x.toNat + 40 ∨ x.toNat + 88 + (S.readU64 (x + 80)).toNat + 10240 ≤ a.toNat
+
+theorem not_in_range {x L : UInt64} {n : Nat} (h : (x.toNat < L.toNat ∧ L.toNat + n ≤ 2 ^ 64) ∨ L.toNat + n ≤ x.toNat) :
+    ¬ (x - L).toNat < n := by
+  rw [UInt64.toNat_sub]; have := x.toNat_lt; have := L.toNat_lt; omega
+
+theorem accountWritable_away {p : UInt64 → UInt8} {i : CpiAccountInfo} {acc x : UInt64} (hacc : InInput acc)
+    (hl : i.lamportsPtr = acc + 72) (ho : i.ownerPtr = acc + 40) (hdp : i.dataPtr = acc + 88)
+    (hdl : i.dataLen.toNat ≤ 10485760)
+    (hx1 : x.toNat < acc.toNat + 40 ∨ acc.toNat + 88 + i.dataLen.toNat + 10240 ≤ x.toNat)
+    (hxi : i.infoPtr.toNat + 24 ≤ x.toNat) :
+    cpiAccountWritable p i x = false := by
+  obtain ⟨h1, h2⟩ := hacc
+  have t : ∀ c : UInt64, c.toNat ≤ 88 → (acc + c).toNat = acc.toNat + c.toNat := fun c hc => by
+    rw [UInt64.toNat_add]; omega
+  have hi16 : (i.infoPtr + 16).toNat = i.infoPtr.toNat + 16 := by
+    rw [UInt64.toNat_add]; have := x.toNat_lt; simp; omega
+  unfold cpiAccountWritable
+  split
+  · rfl
+  · rw [hl, ho, hdp]
+    simp only [Bool.or_eq_false_iff, decide_eq_false_iff_not, UInt64.lt_iff_toNat_lt]
+    have q72 := t 72 (by decide); have q40 := t 40 (by decide); have q88 := t 88 (by decide)
+    have q80 : (acc + 72 + 8).toNat = acc.toNat + 80 := by rw [UInt64.toNat_add, q72]; simp; omega
+    simp only [UInt64.reduceToNat] at q72 q40 q88
+    refine ⟨⟨⟨⟨not_in_range (by simp; omega), not_in_range (by simp; omega)⟩,
+      not_in_range (by simp; omega)⟩, not_in_range (by simp; omega)⟩, ?_⟩
+    apply not_in_range
+    split
+    · split
+      · rename_i h3 h4
+        have := UInt64.le_iff_toNat_le.mp h4; rw [UInt64.toNat_add] at this; simp at this; omega
+      · rw [UInt64.toNat_add]; simp; omega
+    · omega
+
+/-- A source `cpiExecTC` changes nothing in the input region outside what the called program may write back into its
+four accounts. -/
+theorem cpiExecTC_keep (tp accs amt sig : UInt64) (dec : UInt8) (S : SvmState) (a : UInt64)
+    (hsp : 1024 ≤ S.stackSp.toNat) (hsp' : S.stackSp.toNat ≤ inputStart.toNat) (ha : inputStart.toNat ≤ a.toNat)
+    (hacc : ∀ k : UInt64, k < 4 → InInput (S.readU64 (accs + 8 * k)) ∧
+      (S.readU64 (S.readU64 (accs + 8 * k) + 80)).toNat ≤ 10485760 ∧ Away S a (S.readU64 (accs + 8 * k))) :
+    (after (Kit.cpiExecTC tp accs amt dec sig S)).mem a = S.mem a := by
+  have hin := inputStart.toNat_lt
+  obtain ⟨i0, l0, w0⟩ := hacc 0 (by decide)
+  obtain ⟨i1, l1, w1⟩ := hacc 1 (by decide)
+  obtain ⟨i2, l2, w2⟩ := hacc 2 (by decide)
+  obtain ⟨i3, l3, w3⟩ := hacc 3 (by decide)
+  simp only [UInt64.reduceMul, UInt64.add_zero] at i0 l0 w0 i1 l1 w1 i2 l2 w2 i3 l3 w3
+  rw [cpiExecTC_eq]
+  have hbN : (S.stackSp - 344).toNat + 344 = S.stackSp.toNat := by
+    rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by simp; omega))]; simp; omega
+  generalize S.stackSp - 344 = b at *
+  generalize S.readU64 accs = src at *
+  generalize S.readU64 (accs + 8) = mint at *
+  generalize S.readU64 (accs + 16) = dst at *
+  generalize S.readU64 (accs + 24) = auth at *
+  obtain ⟨rc, t, hI⟩ := sysInvoke_ok b (b + 104) 4 sig (if (sig == 0) = true then 0 else 1)
+    (tcBuf { S with stackSp := b } b tp src mint dst auth amt dec)
+  have hafter : after (andThen (SvmStep.ok rc t) fun rc => SolanaM.require (rc == 0) rc) = t := by
+    simp only [andThen_ok, SolanaM.require]; split <;> rfl
+  rw [hI, hafter]
+  have pres := (sysInvokeSignedC_preserves_non_writable _ _ _ _ _ _ _ _ hI).2 a
+  have hinN : inputStart.toNat = 17179869184 := rfl
+  refine (pres ?_).trans ?_
+  rotate_left
+  · rw [tcBuf_frame _ _ _ _ _ _ _ _ (by omega) a (by omega)]
+  have f80 : ∀ c : UInt64, InInput c → b.toNat + 344 ≤ (c + 80).toNat ∧ (c + 80).toNat + 8 < 2 ^ 64 :=
+    fun c hc => by have := hc.1; have := hc.2; rw [UInt64.toNat_add]; simp; omega
+  obtain ⟨⟨i0l, i0d, i0p, i0o⟩, ⟨i1l, i1d, i1p, i1o⟩, ⟨i2l, i2d, i2p, i2o⟩, ⟨i3l, i3d, i3p, i3o⟩⟩ :=
+    tcBuf_infos { S with stackSp := b } tp src mint dst auth amt dec (by omega)
+      (f80 _ i0).1 (f80 _ i0).2 (f80 _ i1).1 (f80 _ i1).2 (f80 _ i2).1 (f80 _ i2).2 (f80 _ i3).1 (f80 _ i3).2
+  have u4 : UInt64.toNat 4 = 4 := rfl
+  have ip : ∀ c : UInt64, c.toNat ≤ 400 → (b + c).toNat = b.toNat + c.toNat := fun c hc => by
+    rw [UInt64.toNat_add]; omega
+  simp only [UInt64.add_assoc, UInt64.reduceAdd] at i0l i0d i0p i0o i1l i1d i1p i1o i2l i2d i2p i2o i3l i3d i3p i3o
+  simp only [decodeCpiInvocation, u4, decodeCpiInfos, cpiAddrWritable, List.any_cons, List.any_nil,
+    Bool.or_false, Bool.or_eq_false_iff, memReadU64_eq, UInt64.add_assoc, UInt64.reduceAdd]
+  have rd : ∀ c : UInt64, ({ S with stackSp := b } : SvmState).readU64 c = S.readU64 c := fun _ => rfl
+  rw [rd] at i0d i1d i2d i3d
+  unfold Away at w0 w1 w2 w3
+  refine ⟨accountWritable_away i0 i0l i0o i0p (by rw [i0d]; exact l0) (by rw [i0d]; exact w0)
+      (by simp only; rw [ip 104 (by decide)]; simp; omega),
+    accountWritable_away i1 i1l i1o i1p (by rw [i1d]; exact l1) (by rw [i1d]; exact w1)
+      (by simp only; rw [ip 160 (by decide)]; simp; omega),
+    accountWritable_away i2 i2l i2o i2p (by rw [i2d]; exact l2) (by rw [i2d]; exact w2)
+      (by simp only; rw [ip 216 (by decide)]; simp; omega),
+    accountWritable_away i3 i3l i3o i3p (by rw [i3d]; exact l3) (by rw [i3d]; exact w3)
+      (by simp only; rw [ip 272 (by decide)]; simp; omega)⟩
+
 end Spec.Amm
