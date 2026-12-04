@@ -312,4 +312,185 @@ theorem withdraw_ok {a0 : AccountView} {progId ixPtr ixLen : UInt64} {s s' : Svm
       ← hs5, mem_writeU64_outside _ _ _ _ (by fr_omega) o7]
     exact G4 x ⟨hx, o1, o2, o3, o5, o4, o6⟩
 
+/-! ## Deposits -/
+
+/-- What both kinds of deposit do once their amounts are worked out (as `LeanAmm.deposit`'s code is, in each
+branch): take `amtA` and `amtB` from the user into the vaults, mint `mintAmt` LP tokens to the user, signed for
+the pool's authority, and write the pool's three counts. -/
+def depositTail (l : Liquidity) (amtA amtB : UInt64) (decA decB : UInt8) (mintAmt : UInt64) (bump : UInt8)
+    (nA nB nS : UInt64) : SolanaM Unit := do
+  tokenTransferChecked l.progA l.userA l.mintA l.vaultA l.user amtA decA
+  tokenTransferChecked l.progB l.userB l.mintB l.vaultB l.user amtB decB
+  tokenMintToSigned l.tokenProg l.lpMint l.userLp l.auth mintAmt tagAuth (AccountView.keyPtr l.pool) bump
+  storeU64 (AccountView.dataPtr l.pool) offResA nA
+  storeU64 (AccountView.dataPtr l.pool) offResB nB
+  storeU64 (AccountView.dataPtr l.pool) offShares nS
+
+/-- What the tail of a deposit did, seen from the state `s` the deposit began in. -/
+def TailDone (s s' : SvmState) (l : Liquidity) (amtA amtB mintAmt nA nB nS : UInt64) (bump : UInt8) : Prop :=
+  let authKey := bytesAt s.mem (l.auth + 8) 32
+  amtA.toNat ≤ (s.readU64 (l.userA + 152)).toNat ∧ amtB.toNat ≤ (s.readU64 (l.userB + 152)).toNat ∧
+  (s'.readU64 (l.vaultA + 152)).toNat = (s.readU64 (l.vaultA + 152)).toNat + amtA.toNat ∧
+  (s'.readU64 (l.vaultB + 152)).toNat = (s.readU64 (l.vaultB + 152)).toNat + amtB.toNat ∧
+  (s'.readU64 (l.userA + 152)).toNat = (s.readU64 (l.userA + 152)).toNat - amtA.toNat ∧
+  (s'.readU64 (l.userB + 152)).toNat = (s.readU64 (l.userB + 152)).toNat - amtB.toNat ∧
+  (s'.readU64 (l.lpMint + 124)).toNat = (s.readU64 (l.lpMint + 124)).toNat + mintAmt.toNat ∧
+  (s'.readU64 (l.userLp + 152)).toNat = (s.readU64 (l.userLp + 152)).toNat + mintAmt.toNat ∧
+  s'.readU64 (AccountView.dataPtr l.pool + offResA) = nA ∧ s'.readU64 (AccountView.dataPtr l.pool + offResB) = nB ∧
+  s'.readU64 (AccountView.dataPtr l.pool + offShares) = nS ∧
+  bytesAt s.mem (l.lpMint + 88) 4 = ⟨#[1, 0, 0, 0]⟩ ∧ bytesAt s.mem (l.lpMint + 92) 32 = authKey ∧
+  (∀ (cs : ByteArray → Prop) (pid : ByteArray), AgaveSigners s.cpiHandler cs pid → ¬ cs authKey →
+    createProgramAddress [tagBytes tagAuth, bytesAt s.mem (l.pool + 8) 32, ⟨#[bump]⟩] pid = some authKey) ∧
+  (∀ x : UInt64, x.toNat + 1184 < s.stackSp.toNat ∨ s.stackSp.toNat ≤ x.toNat →
+    Outside x (l.userLp + 152) → Outside x (l.lpMint + 124) → Outside x (l.vaultA + 152) →
+    Outside x (l.vaultB + 152) → Outside x (l.userA + 152) → Outside x (l.userB + 152) →
+    Outside x (AccountView.dataPtr l.pool + offResA) → Outside x (AccountView.dataPtr l.pool + offResB) →
+    Outside x (AccountView.dataPtr l.pool + offShares) → s'.mem x = s.mem x)
+
+set_option maxHeartbeats 8000000 in
+theorem depositTail_ok {s S s' : SvmState} {l : Liquidity} {progA0 progB0 : AccountView}
+    {amtA amtB mintAmt nA nB nS : UInt64} {decA decB bump : UInt8} {u : Unit}
+    (hT1 : TransferCheckedSpec s.cpiHandler tokenProgramKey) (hT2 : TransferCheckedSpec s.cpiHandler token2022Key)
+    (hM : MintToSpec s.cpiHandler tokenProgramKey)
+    (hl : LiqLayout s l progA0 progB0)
+    (htok : key s (l.tokenProg + 8) = tokenProgramKey)
+    (hkA : key s (l.progA + 8) = tokenProgramKey ∨ key s (l.progA + 8) = token2022Key)
+    (hkB : key s (l.progB + 8) = tokenProgramKey ∨ key s (l.progB + 8) = token2022Key)
+    (hpa : l.progA = l.tokenProg ∨ l.progA = progA0)
+    (hpb : l.progB = l.tokenProg ∨ l.progB = l.progA ∨ l.progB = progB0)
+    (F0h : S.cpiHandler = s.cpiHandler) (F0lo : s.stackSp.toNat ≤ S.stackSp.toNat + 32)
+    (F0hi : S.stackSp.toNat ≤ s.stackSp.toNat)
+    (F0 : ∀ x : UInt64, x.toNat + 32 < s.stackSp.toNat ∨ s.stackSp.toNat ≤ x.toNat → S.mem x = s.mem x)
+    (h : depositTail l amtA amtB decA decB mintAmt bump nA nB nS S = .ok u s') :
+    TailDone s s' l amtA amtB mintAmt nA nB nS bump := by
+  obtain ⟨hsp, hab, hspc, hB0, hm1, hm2, hm3, hm4, hm5, hm6⟩ := hl
+  simp only [List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq] at hab
+  obtain ⟨Au, Ap, Aa, AmA, AmB, AvA, AvB, AuA, AuB, Alp, AuL, Atp, ApA0, ApB0⟩ := hab
+  simp only [Spaced] at hspc
+  obtain ⟨d1, d2, d3, d4, d5, d6, d7, d8, d9, d10, d11, d12, -⟩ := hspc
+  have ⟨u1, u2⟩ := Au; have ⟨p1, p2⟩ := Ap; have ⟨a1, a2⟩ := Aa; have ⟨mA1, mA2⟩ := AmA
+  have ⟨mB1, mB2⟩ := AmB; have ⟨vA1, vA2⟩ := AvA; have ⟨vB1, vB2⟩ := AvB; have ⟨uA1, uA2⟩ := AuA
+  have ⟨uB1, uB2⟩ := AuB; have ⟨lp1, lp2⟩ := Alp; have ⟨uL1, uL2⟩ := AuL; have ⟨tp1, tp2⟩ := Atp
+  have ⟨pA1, pA2⟩ := ApA0; have ⟨pB1, pB2⟩ := ApB0
+  have ApA : AboveStack s.stackSp l.progA := by rcases hpa with e | e <;> rw [e] <;> assumption
+  have ApB : AboveStack s.stackSp l.progB := by
+    rcases hpb with e | e | e <;> rw [e] <;> assumption
+  have ⟨qA1, qA2⟩ := ApA; have ⟨qB1, qB2⟩ := ApB
+  have hqA : l.tokenProg.toNat ≤ l.progA.toNat := by rcases hpa with e | e <;> rw [e] <;> omega
+  have hqB : l.tokenProg.toNat ≤ l.progB.toNat := by rcases hpb with e | e | e <;> rw [e] <;> omega
+  have hT : ∀ t : SvmState, t.cpiHandler = s.cpiHandler → ∀ p : AccountView,
+      (key s (p + 8) = tokenProgramKey ∨ key s (p + 8) = token2022Key) →
+      TransferCheckedSpec t.cpiHandler (key s (p + 8)) := by
+    intro t ht p hp; rw [ht]; rcases hp with e | e <;> rw [e] <;> assumption
+  unfold depositTail at h
+  obtain ⟨_, s1, htA, h⟩ := bind_ok h
+  obtain ⟨_, s2, htB, h⟩ := bind_ok h
+  obtain ⟨_, s3, hmt, h⟩ := bind_ok h
+  obtain ⟨_, s4, hw1, h⟩ := bind_ok h
+  obtain ⟨_, s5, hw2, h⟩ := bind_ok h
+  -- A into its vault
+  have SA : ∀ a : AccountView, AboveStack s.stackSp a → AboveStack S.stackSp a := fun a ha => ha.mono F0hi
+  obtain ⟨TA, TAsp, TAh⟩ := Kit.tokenTransferChecked_ok (K := key s (l.progA + 8)) (by omega)
+    (SA _ ApA) (SA _ AuA) (SA _ AmA) (SA _ AvA) (SA _ Au) (hT S F0h l.progA hkA)
+    (key_of_frame F0 fun k hk => by fr_omega)
+    (by unfold Apart; fr_omega)
+    (by rw [rd_of_frame F0 (fun k hk => by fr_omega), rd_of_frame F0 (fun k hk => by fr_omega)]; exact ⟨hm3, hm1⟩)
+    htA
+  obtain ⟨-, -, -, -, ab1, ab2, ab3, -, F1⟩ := TA
+  have SN : (S.stackSp - 376).toNat + 376 = S.stackSp.toNat := by
+    rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by simp; omega))]; simp; omega
+  have s1N : s1.stackSp.toNat + 376 = S.stackSp.toNat := by rw [TAsp]; exact SN
+  have G1 : ∀ x : UInt64, (x.toNat + 408 < s.stackSp.toNat ∨ s.stackSp.toNat ≤ x.toNat) ∧
+      Outside x (l.userA + 152) ∧ Outside x (l.vaultA + 152) → s1.mem x = s.mem x := by
+    intro x ⟨hx, o1, o2⟩
+    rw [F1 x (by omega) o1 o2, F0 x (by omega)]
+  have s1H : s1.cpiHandler = s.cpiHandler := TAh.trans F0h
+  have s1A : ∀ a : AccountView, AboveStack s.stackSp a → AboveStack s1.stackSp a := fun a ha => ha.mono (by omega)
+  -- B into its vault
+  obtain ⟨TB, TBsp, TBh⟩ := Kit.tokenTransferChecked_ok (K := key s (l.progB + 8)) (by omega)
+    (s1A _ ApB) (s1A _ AuB) (s1A _ AmB) (s1A _ AvB) (s1A _ Au) (hT s1 s1H l.progB hkB)
+    (key_of_frame G1 fun k hk => by fr_omega)
+    (by unfold Apart; fr_omega)
+    (by rw [rd_of_frame G1 (fun k hk => by fr_omega), rd_of_frame G1 (fun k hk => by fr_omega)]; exact ⟨hm4, hm2⟩)
+    htB
+  obtain ⟨-, -, -, -, bb1, bb2, bb3, -, F2⟩ := TB
+  have s1M : (s1.stackSp - 376).toNat + 376 = s1.stackSp.toNat := by
+    rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by simp; omega))]; simp; omega
+  have s2N : s2.stackSp.toNat + 376 = s1.stackSp.toNat := by rw [TBsp]; exact s1M
+  have G2 : ∀ x : UInt64, (x.toNat + 784 < s.stackSp.toNat ∨ s.stackSp.toNat ≤ x.toNat) ∧
+      Outside x (l.userA + 152) ∧ Outside x (l.vaultA + 152) ∧ Outside x (l.userB + 152) ∧
+      Outside x (l.vaultB + 152) → s2.mem x = s.mem x := by
+    intro x ⟨hx, o1, o2, o3, o4⟩
+    rw [F2 x (by omega) o3 o4, G1 x ⟨by omega, o1, o2⟩]
+  have s2H : s2.cpiHandler = s.cpiHandler := TBh.trans s1H
+  have s2A : ∀ a : AccountView, AboveStack s.stackSp a → AboveStack s2.stackSp a := fun a ha => ha.mono (by omega)
+  have Aks : AboveStack s.stackSp l.pool.keyPtr := by unfold AboveStack; fr_omega
+  -- the shares, minted to the user, signed for the pool's authority
+  obtain ⟨Mm, PM, Msp, Mh⟩ := Kit.tokenMintToSigned_ok (K := tokenProgramKey) (by omega)
+    (s2A _ Atp) (s2A _ Alp) (s2A _ AuL) (s2A _ Aa) (s2A _ Aks) (s2H ▸ hM)
+    (by rw [key_of_frame G2 fun k hk => by fr_omega]; exact htok)
+    (by unfold Apart; fr_omega)
+    (by rw [rd_of_frame G2 (fun k hk => by fr_omega), rd_of_frame G2 (fun k hk => by fr_omega)]; exact ⟨hm5, hm6⟩)
+    hmt
+  obtain ⟨mc1, mc2, mc3, mb1, mb2, F3⟩ := Mm
+  have s2M : (s2.stackSp - 368).toNat + 368 = s2.stackSp.toNat := by
+    rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by simp; omega))]; simp; omega
+  have G3 : ∀ x : UInt64, (x.toNat + 1184 < s.stackSp.toNat ∨ s.stackSp.toNat ≤ x.toNat) ∧
+      Outside x (l.userA + 152) ∧ Outside x (l.vaultA + 152) ∧ Outside x (l.userB + 152) ∧
+      Outside x (l.vaultB + 152) ∧ Outside x (l.lpMint + 124) ∧ Outside x (l.userLp + 152) → s3.mem x = s.mem x := by
+    intro x ⟨hx, o1, o2, o3, o4, o5, o6⟩
+    rw [F3 x (by omega) o5 o6, G2 x ⟨by omega, o1, o2, o3, o4⟩]
+  have H31 : ∀ x : UInt64, (x.toNat + 1184 < s.stackSp.toNat ∨ s.stackSp.toNat ≤ x.toNat) ∧
+      Outside x (l.userB + 152) ∧ Outside x (l.vaultB + 152) ∧ Outside x (l.lpMint + 124) ∧
+      Outside x (l.userLp + 152) → s3.mem x = s1.mem x := by
+    intro x ⟨hx, o3, o4, o5, o6⟩; rw [F3 x (by omega) o5 o6, F2 x (by omega) o3 o4]
+  have H32 : ∀ x : UInt64, (x.toNat + 1184 < s.stackSp.toNat ∨ s.stackSp.toNat ≤ x.toNat) ∧
+      Outside x (l.lpMint + 124) ∧ Outside x (l.userLp + 152) → s3.mem x = s2.mem x := by
+    intro x ⟨hx, o5, o6⟩; exact F3 x (by omega) o5 o6
+  -- the three counts written
+  unfold storeU64 rawStoreU64 at hw1 hw2 h
+  simp only [SvmStep.ok.injEq] at hw1 hw2 h
+  obtain ⟨-, hs4⟩ := hw1; obtain ⟨-, hs5⟩ := hw2; obtain ⟨-, hs'⟩ := h
+  have rdS : ∀ a : UInt64, a.toNat + 8 ≤ l.pool.toNat + 296 ∨ l.pool.toNat + 320 ≤ a.toNat →
+      a.toNat + 8 < 2 ^ 64 → s'.readU64 a = s3.readU64 a := by
+    intro a ha ha'
+    rw [← hs', readU64_writeU64_disjoint _ _ _ _ (by fr_omega) (by fr_omega) (by fr_omega), ← hs5,
+      readU64_writeU64_disjoint _ _ _ _ (by fr_omega) (by fr_omega) (by fr_omega), ← hs4,
+      readU64_writeU64_disjoint _ _ _ _ (by fr_omega) (by fr_omega) (by fr_omega)]
+  unfold TailDone
+  dsimp only
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · rw [← rd_of_frame F0 (fun k hk => by fr_omega) (a := l.userA + 152)]; exact ab2
+  · rw [← rd_of_frame G1 (fun k hk => by fr_omega) (a := l.userB + 152)]; exact bb2
+  · rw [rdS _ (by fr_omega) (by fr_omega), rd_of_frame H31 (fun k hk => by fr_omega), ab3,
+      rd_of_frame F0 (fun k hk => by fr_omega)]
+  · rw [rdS _ (by fr_omega) (by fr_omega), rd_of_frame H32 (fun k hk => by fr_omega), bb3,
+      rd_of_frame G1 (fun k hk => by fr_omega)]
+  · rw [rdS _ (by fr_omega) (by fr_omega), rd_of_frame H31 (fun k hk => by fr_omega), ab1,
+      rd_of_frame F0 (fun k hk => by fr_omega)]
+  · rw [rdS _ (by fr_omega) (by fr_omega), rd_of_frame H32 (fun k hk => by fr_omega), bb1,
+      rd_of_frame G1 (fun k hk => by fr_omega)]
+  · rw [rdS _ (by fr_omega) (by fr_omega), mb1, rd_of_frame G2 (fun k hk => by fr_omega)]
+  · rw [rdS _ (by fr_omega) (by fr_omega), mb2, rd_of_frame G2 (fun k hk => by fr_omega)]
+  · rw [← hs', readU64_writeU64_disjoint _ _ _ _ (by fr_omega) (by fr_omega) (by fr_omega), ← hs5,
+      readU64_writeU64_disjoint _ _ _ _ (by fr_omega) (by fr_omega) (by fr_omega), ← hs4, readU64_writeU64_same]
+  · rw [← hs', readU64_writeU64_disjoint _ _ _ _ (by fr_omega) (by fr_omega) (by fr_omega), ← hs5,
+      readU64_writeU64_same]
+  · rw [← hs', readU64_writeU64_same]
+  · rw [← bytes_of_frame G2 (fun i hi => by fr_omega) (a := l.lpMint + 88)]; exact mc2
+  · rw [← bytes_of_frame G2 (fun i hi => by fr_omega) (a := l.lpMint + 92),
+      ← bytes_of_frame G2 (fun i hi => by fr_omega) (a := l.auth + 8)]; exact mc3
+  · intro cs pid hA hns
+    have hkA' : bytesAt s2.mem (l.auth + 8) 32 = bytesAt s.mem (l.auth + 8) 32 :=
+      bytes_of_frame G2 (fun i hi => by fr_omega)
+    have hkP : bytesAt s2.mem l.pool.keyPtr 32 = bytesAt s.mem (l.pool + 8) 32 :=
+      bytes_of_frame G2 (fun i hi => by fr_omega)
+    have := PM cs pid (s2H ▸ hA) (hkA' ▸ hns)
+    rw [hkA', hkP] at this
+    exact this
+  · intro x hx o1 o2 o3 o4 o5 o6 o7 o8 o9
+    rw [← hs', mem_writeU64_outside _ _ _ _ (by fr_omega) o9, ← hs5, mem_writeU64_outside _ _ _ _ (by fr_omega) o8,
+      ← hs4, mem_writeU64_outside _ _ _ _ (by fr_omega) o7]
+    exact G3 x ⟨hx, o5, o3, o6, o4, o2, o1⟩
+
 end AmmProofs
