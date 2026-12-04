@@ -135,4 +135,114 @@ theorem mulDiv64_src (a b d : UInt64) (s : SvmState) (hsp : 8 ≤ s.stackSp.toNa
     exact ⟨{ s with stackSp := s.stackSp - 8 }, by simp only [hm, andThen_err], Or.inr hbig, fr _ (AgreeFrom.refl _ _),
       rfl⟩
 
+local notation "is" => Built.lean_amm.insns
+
+/-- A run of the swap's function ends as the source's run `r` does: the same code, returned to the caller, and a
+memory agreeing with the source's from `inputStart` up. -/
+def Fin (f : Frame) (o : Out) (r : SvmStep Unit) : Prop :=
+  ∃ e', Returns is f [] (code r) e' o ∧ AgreeFrom inputStart e' (after r)
+
+theorem fin_exit {pc : Nat} (hx : Built.lean_amm.insns.getD pc .bad = .exit) {rg : Nat → UInt64} {f : Frame} {o : Out} {e' : SvmState}
+    {r : SvmStep Unit} (h : Halts is ⟨rg, pc, [f], e'⟩ o) (h0 : rg 0 = code r)
+    (hag : AgreeFrom inputStart e' (after r)) : Fin f o r :=
+  ⟨e', Returns.congr_v h0.symm (exit_returns hx h), hag⟩
+
+theorem _root_.Spec.AgreeFrom.write8_left {lo : UInt64} {a b : SvmState} (h : AgreeFrom lo a b) {p : UInt64} (v : UInt8)
+    (hp : p.toNat < lo.toNat) : AgreeFrom lo (a.writeU8 p v) b := by
+  intro x hx
+  simp only [SvmState.writeU8]
+  have : (x == p) = false := by simp only [beq_eq_false_iff_ne, ne_eq]; intro e; subst e; omega
+  simp only [this]; exact h x hx
+
+theorem _root_.Spec.AgreeFrom.write32_left {lo : UInt64} {a b : SvmState} (h : AgreeFrom lo a b) {p : UInt64} (v : UInt32)
+    (hp : p.toNat + 4 ≤ lo.toNat) : AgreeFrom lo (a.writeU32 p v) b := by
+  have := lo.toNat_lt
+  unfold SvmState.writeU32 SvmState.writeU16
+  have t : ∀ k : UInt64, k.toNat < 4 → (p + k).toNat = p.toNat + k.toNat := fun k hk => by
+    rw [UInt64.toNat_add]; omega
+  refine (((h.write8_left _ (by omega)).write8_left _ ?_).write8_left _ ?_).write8_left _ ?_
+  · rw [t 1 (by decide)]; simp; omega
+  · rw [t 2 (by decide)]; simp; omega
+  · have := t 3 (by decide); simp only [UInt64.add_assoc]; rw [show (2 : UInt64) + 1 = 3 from rfl, this]; simp; omega
+
+/-- A chain of stack writes below the input region, over a memory agreeing with `t`. -/
+macro "agree_tac " hag:term : tactic => `(tactic| (repeat (first
+  | exact $hag
+  | refine AgreeFrom.write64_left ?_ _ (by decide)
+  | refine AgreeFrom.write32_left ?_ _ (by decide)
+  | refine AgreeFrom.write8_left ?_ _ (by decide))))
+
+/-! Reads of the input region pass through the build's stack writes. -/
+section push
+variable {e : SvmState} {p : UInt64}
+
+theorem ag64 (hp : p.toNat + 8 ≤ inputStart.toNat) (v : UInt64) : AgreeFrom inputStart (e.writeU64 p v) e :=
+  (AgreeFrom.refl _ e).write64_left v hp
+theorem ag32 (hp : p.toNat + 4 ≤ inputStart.toNat) (v : UInt32) : AgreeFrom inputStart (e.writeU32 p v) e :=
+  (AgreeFrom.refl _ e).write32_left v hp
+theorem ag8 (hp : p.toNat + 1 ≤ inputStart.toNat) (v : UInt8) : AgreeFrom inputStart (e.writeU8 p v) e :=
+  (AgreeFrom.refl _ e).write8_left v (by omega)
+
+theorem rd8_w64 {c : UInt64} (hp : p.toNat + 8 ≤ inputStart.toNat) (v : UInt64) (hc : InInput c) (k : UInt64)
+    (hk : k.toNat ≤ 2 ^ 20) : (e.writeU64 p v).readU8 (c + k) = e.readU8 (c + k) :=
+  readU8_agree (ag64 hp v) (inIn_add hc k hk).1
+theorem rd8_w8 {c : UInt64} (hp : p.toNat + 1 ≤ inputStart.toNat) (v : UInt8) (hc : InInput c) (k : UInt64)
+    (hk : k.toNat ≤ 2 ^ 20) : (e.writeU8 p v).readU8 (c + k) = e.readU8 (c + k) :=
+  readU8_agree (ag8 hp v) (inIn_add hc k hk).1
+theorem rd8_w32 {c : UInt64} (hp : p.toNat + 4 ≤ inputStart.toNat) (v : UInt32) (hc : InInput c) (k : UInt64)
+    (hk : k.toNat ≤ 2 ^ 20) : (e.writeU32 p v).readU8 (c + k) = e.readU8 (c + k) :=
+  readU8_agree (ag32 hp v) (inIn_add hc k hk).1
+theorem rd8_w64' {c : UInt64} (hp : p.toNat + 8 ≤ inputStart.toNat) (v : UInt64) (hc : InInput c) :
+    (e.writeU64 p v).readU8 c = e.readU8 c := readU8_agree (ag64 hp v) hc.1
+theorem rd16_w64 {c : UInt64} (hp : p.toNat + 8 ≤ inputStart.toNat) (v : UInt64) (hc : InInput c) (k : UInt64)
+    (hk : k.toNat ≤ 2 ^ 20) : (e.writeU64 p v).readU16 (c + k) = e.readU16 (c + k) :=
+  readU16_agree (ag64 hp v) (inIn_add hc k hk).1 (by have := inIn_add hc k hk; omega)
+theorem rd64_w64 {c : UInt64} (hp : p.toNat + 8 ≤ inputStart.toNat) (v : UInt64) (hc : InInput c) (k : UInt64)
+    (hk : k.toNat ≤ 2 ^ 20) : (e.writeU64 p v).readU64 (c + k) = e.readU64 (c + k) :=
+  readU64_agree (ag64 hp v) (inIn_add hc k hk).1 (by have := inIn_add hc k hk; omega)
+theorem nextAcc_w64 {c : UInt64} (hp : p.toNat + 8 ≤ inputStart.toNat) (v : UInt64) (hc : InInput c) :
+    nextAcc (e.writeU64 p v) c = nextAcc e c := nextAcc_agree (ag64 hp v) hc
+theorem recorded_w64 {pool acc off : UInt64} (hp : p.toNat + 8 ≤ inputStart.toNat) (v : UInt64) (hpl : InInput pool)
+    (ha : InInput acc) (ho : off.toNat ≤ 256) :
+    recorded (e.writeU64 p v) pool acc off = recorded e pool acc off := recorded_agree (ag64 hp v) hpl ha ho
+theorem poolCheck_w64 {pool prog : UInt64} (hp : p.toNat + 8 ≤ inputStart.toNat) (v : UInt64) (hpl : InInput pool)
+    (hq : InInput prog) : poolCheck (e.writeU64 p v) pool prog = poolCheck e pool prog :=
+  poolCheck_agree (ag64 hp v) hpl hq
+theorem tokenProg_w64 {acc : UInt64} (hp : p.toNat + 8 ≤ inputStart.toNat) (v : UInt64) (ha : InInput acc) :
+    tokenProg (e.writeU64 p v) acc = tokenProg e acc := tokenProg_agree (ag64 hp v) ha
+
+end push
+
+/-- Slots of the build's frame, read back through later writes (literal addresses). -/
+theorem rdlit64 (s : SvmState) (a b v : UInt64) (h : a + 8 ≤ b ∨ b + 8 ≤ a) (ha : a ≤ 0xFFFFFFFFFFFFFFF7)
+    (hb : b ≤ 0xFFFFFFFFFFFFFFF7) : (s.writeU64 a v).readU64 b = s.readU64 b := Kit.readU64_writeU64_disjoint s a b v h ha hb
+theorem rdlit8 (s : SvmState) (a b : UInt64) (v : UInt8) (h : a < b ∨ b + 8 ≤ a) (hb : b ≤ 0xFFFFFFFFFFFFFFF7) :
+    (s.writeU8 a v).readU64 b = s.readU64 b := Kit.readU64_writeU8_outside s a b v h hb
+theorem rdlit32 (s : SvmState) (a b : UInt64) (v : UInt32) (h : a + 4 ≤ b ∨ b + 8 ≤ a) (ha : a ≤ 0xFFFFFFFFFFFFFFFB)
+    (hb : b ≤ 0xFFFFFFFFFFFFFFF7) : (s.writeU32 a v).readU64 b = s.readU64 b :=
+  Kit.readU64_writeU32_outside s a b v h ha hb
+
+set_option hygiene false in
+/-- One instruction of the build, its memory reads simplified. -/
+macro "bstep" "[" ts:Lean.Parser.Tactic.simpLemma,* "]" : tactic => `(tactic| (rw [halts_iff] at h; simp (disch := first | decide | assumption)
+  [step, set_apply, Src.get, alu64, load, store, jumpTaken, set_set_same, Kit.readU64_writeU64_same, rdlit64, rdlit8,
+    rdlit32, rd8_w64, rd8_w64', rd8_w8, rd8_w32, rd16_w64, rd64_w64, Err.invalidArgument, Err.invalidInstructionData,
+    Err.invalidAccountData, Err.insufficientFunds, Err.incorrectProgramId, Err.missingRequiredSignature,
+    Err.uninitializedAccount, Err.illegalOwner, Err.arithmeticOverflow, $ts,*] at h))
+
+/-- The source, run to its next step. -/
+macro "sstep" "[" ts:Lean.Parser.Tactic.simpLemma,* "]" : tactic => `(tactic| simp (config := { implicitDefEqProofs := false }) only
+  [↓bind_apply, andThen_ok, andThen_err, SolanaM.require, SolanaM.pure, SolanaM.fail, Pure.pure, ite_true, ite_false,
+    Bool.false_eq_true, decide_eq_true_eq, rawLoadU8, rawLoadU16, rawLoadU64, beq_iff_eq, ABI.nonDupMarker, $ts,*])
+
+/-- `sstep`, at a hypothesis. -/
+macro "sstep_at " x:ident : tactic => `(tactic| simp (config := { implicitDefEqProofs := false }) only
+  [↓bind_apply, andThen_ok, andThen_err, SolanaM.require, SolanaM.pure, SolanaM.fail, Pure.pure, ite_true, ite_false,
+    Bool.false_eq_true, decide_eq_true_eq, rawLoadU8, rawLoadU16, rawLoadU64, beq_iff_eq, ABI.nonDupMarker] at $x:ident)
+
+theorem runEntry_fin (m : SolanaM Unit) (s : SvmState) (f : Frame) (o : Out) :
+    (∃ e', Returns is f [] (m.runEntry s).1 e' o ∧ AgreeFrom inputStart e' (m.runEntry s).2) ↔ Fin f o (m s) := by
+  unfold Fin SolanaM.runEntry; cases m s <;> rfl
+
+
 end Spec.Amm
