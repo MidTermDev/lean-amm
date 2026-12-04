@@ -43,6 +43,11 @@ theorem u8_toUInt64_eq (x : UInt8) (k : Nat) (hk : k < 256) : x.toUInt64 = UInt6
 @[simp] theorem toU64_eq_255 (x : UInt8) : x.toUInt64 = 255 ↔ x = 255 := by
   have := u8_toUInt64_eq x 255 (by decide); simpa using this
 
+@[simp] theorem one_le_iff_ne_zero (x : UInt64) : 1 ≤ x ↔ x ≠ 0 := by
+  rw [UInt64.le_iff_toNat_le]; constructor
+  · intro h e; subst e; simp at h
+  · intro h; have : x.toNat ≠ 0 := fun e => h (UInt64.toNat_inj.mp (by simpa using e)); simp; omega
+
 theorem nextCursor_eq (s : SvmState) (c : Ptr) : AccountView.nextCursor c s = .ok (nextAcc s c) s := by
   unfold AccountView.nextCursor nextAcc
   by_cases h : s.readU8 c = 0xFF <;> simp [h, Bind.bind, SolanaM.bind, Pure.pure, SolanaM.pure, rawLoadU8, rawLoadU64,
