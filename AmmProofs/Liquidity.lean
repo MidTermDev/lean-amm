@@ -521,7 +521,7 @@ theorem extensionsHarmless_ok : ∀ (n : Nat) (fuel data off stop : UInt64) (s s
             rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by simp; omega))]; simp; omega) h
 
 theorem checkMint_ok {mint tp : AccountView} {s s' : SvmState} {d : UInt8} (h : checkMint mint tp s = .ok d s') :
-    s' = s := by
+    s' = s ∧ d = s.mem (mint + 132) := by
   unfold checkMint AccountView.ownerPtr AccountView.keyPtr AccountView.dataLen AccountView.readDataU8
     AccountView.dataPtr at h
   obtain ⟨_, s1, h1, h2⟩ := bind_ok h
@@ -538,8 +538,8 @@ theorem checkMint_ok {mint tp : AccountView} {s s' : SvmState} {d : UInt8} (h : 
     obtain ⟨_, s1, h1, h10⟩ := bind_ok h9; obtain ⟨-, hs⟩ := require_ok h1; rw [hs] at h10
     obtain ⟨_, s1, h1, h11⟩ := bind_ok h10; rw [extensionsHarmless_ok _ _ _ _ _ _ _ _ rfl h1] at h11
     obtain ⟨_, s1, h1, h12⟩ := bind_ok h11; obtain ⟨-, hs⟩ := require_ok h1; rw [hs] at h12
-    simp only [rawLoadU8_apply, SvmStep.ok.injEq] at h12; exact h12.2.symm
-  · simp only [rawLoadU8_apply, SvmStep.ok.injEq] at h7; exact h7.2.symm
+    simp only [rawLoadU8_apply, SvmStep.ok.injEq] at h12; exact ⟨h12.2.symm, h12.1.symm⟩
+  · simp only [rawLoadU8_apply, SvmStep.ok.injEq] at h7; exact ⟨h7.2.symm, h7.1.symm⟩
 
 /-- What a successful deposit did, from the state `s` it began in: the first deposit into an empty pool takes the
 maxima, sets the counts to them, and mints `firstShares` less the 1,000 locked; any later one takes `depositStep`'s
@@ -601,8 +601,8 @@ theorem deposit_ok {a0 : AccountView} {progId ixPtr ixLen : UInt64} {s s' : SvmS
   split at h
   · -- the first deposit
     rename_i hz
-    obtain ⟨_, s1, h1, h⟩ := bind_ok h; have hs := checkMint_ok h1; rw [hs] at h
-    obtain ⟨_, s1, h1, h⟩ := bind_ok h; have hs := checkMint_ok h1; rw [hs] at h
+    obtain ⟨_, s1, h1, h⟩ := bind_ok h; have hs := (checkMint_ok h1).1; rw [hs] at h
+    obtain ⟨_, s1, h1, h⟩ := bind_ok h; have hs := (checkMint_ok h1).1; rw [hs] at h
     obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨-, hs⟩ := require_ok h1; rw [hs] at h
     dsimp only at h
     obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hlk, hs⟩ := require_ok h1; rw [hs] at h
