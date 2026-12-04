@@ -166,6 +166,16 @@ theorem m_w64_off (hb : b.toNat + 4096 < 2 ^ 64) (hc : c.toNat < 4000) (hd : d.t
 theorem m_w8_off (hc : c.toNat < 4000) (hd : d.toNat < 4000)
     (h : c.toNat ≠ d.toNat) : (s.writeU8 (b + c) w).mem (b + d) = s.mem (b + d) :=
   mem_writeU8_ne _ _ _ _ (by region_omega)
+theorem rd_w32_off {w4 : UInt32} (hb : b.toNat + 4096 < 2 ^ 64) (hc : c.toNat < 4000) (hd : d.toNat < 4000)
+    (h : c.toNat + 4 ≤ d.toNat ∨ d.toNat + 8 ≤ c.toNat) : (s.writeU32 (b + c) w4).readU64 (b + d) = s.readU64 (b + d) :=
+  readU64_writeU32_outside _ _ _ _ (by region_omega) (by region_omega) (by region_omega)
+theorem m_w32_off {w4 : UInt32} (hb : b.toNat + 4096 < 2 ^ 64) (hc : c.toNat < 4000) (hd : d.toNat < 4000)
+    (h : d.toNat < c.toNat ∨ c.toNat + 4 ≤ d.toNat) : (s.writeU32 (b + c) w4).mem (b + d) = s.mem (b + d) :=
+  mem_writeU32_outside _ _ _ _ (by region_omega) (by region_omega)
+theorem rd_w32_above {n : Nat} {w4 : UInt32} (ha : b.toNat + n ≤ a.toNat) (hb : b.toNat + 4096 < 2 ^ 64)
+    (hc : c.toNat + 4 ≤ n) (hn : n ≤ 4000) (ha' : a.toNat + 8 < 2 ^ 64) :
+    (s.writeU32 (b + c) w4).readU64 a = s.readU64 a :=
+  readU64_writeU32_outside _ _ _ _ (by region_omega) (by region_omega) (by region_omega)
 theorem rd_w64_above {n : Nat} (ha : b.toNat + n ≤ a.toNat) (hb : b.toNat + 4096 < 2 ^ 64) (hc : c.toNat + 8 ≤ n) (hn : n ≤ 4000)
     (ha' : a.toNat + 8 < 2 ^ 64) : (s.writeU64 (b + c) v).readU64 a = s.readU64 a :=
   readU64_writeU64_disjoint _ _ _ _ (by region_omega) (by region_omega) (by region_omega)
@@ -432,5 +442,176 @@ theorem tokenTransferChecked_ok {tp source mint dest auth : AccountView} {amt : 
   have hm1 := hm.1
   simp only [stackSp_writeU64, e] at hm1
   exact hm1.widen frS (by omega) (by omega) hsrc hmint hdst hauth
+
+/-- lean-svm's `tokenTransferCheckedSigned`, with its private helper replaced by the copy. -/
+theorem tokenTransferCheckedSigned_eq (tp src mint dst pda : AccountView) (amt : UInt64) (dec : UInt8) (tag : UInt32)
+    (keySeed : Ptr) (bump : UInt8) :
+    tokenTransferCheckedSigned tp src mint dst pda amt dec tag keySeed bump = (do
+      let sbuf ← stackAlloc 104
+      storeU64 sbuf 0  src
+      storeU64 sbuf 8  mint
+      storeU64 sbuf 16 dst
+      storeU64 sbuf 24 pda
+      let seedBuf    := sbuf + 32
+      let seedsArr   := sbuf + 40
+      let signersArr := sbuf + 88
+      storeU32 seedBuf 0 tag
+      storeU8  seedBuf 4 bump
+      storeU64 seedsArr 0  seedBuf
+      storeU64 seedsArr 8  4
+      storeU64 seedsArr 16 keySeed
+      storeU64 seedsArr 24 32
+      storeU64 seedsArr 32 (seedBuf + 4)
+      storeU64 seedsArr 40 1
+      storeU64 signersArr 0 seedsArr
+      storeU64 signersArr 8 3
+      cpiExecTC tp sbuf amt dec signersArr) := by
+  unfold tokenTransferCheckedSigned cpiExecTC
+  delta_private
+  rfl
+
+/-- The 4 bytes of a 32-bit seed, low first. -/
+def tagBytes (v : UInt32) : ByteArray := ⟨#[v.toUInt8, (v >>> 8).toUInt8, (v >>> 16).toUInt8, (v >>> 24).toUInt8]⟩
+
+theorem bytesAt_four (m : Mem) (a : UInt64) : bytesAt m a 4 = ⟨#[m a, m (a + 1), m (a + 2), m (a + 3)]⟩ := by
+  simp [bytesAt, List.range_succ]
+
+theorem bytesAt_one (m : Mem) (a : UInt64) : bytesAt m a 1 = ⟨#[m a]⟩ := by
+  simp [bytesAt]
+
+theorem readU64_mk (s : SvmState) (p : UInt64) : ({ mem := s.mem } : SvmState).readU64 p = s.readU64 p := rfl
+
+section w32
+variable {s : SvmState} {b c d : UInt64} {v : UInt32}
+theorem m_w32_b0 (h : d = c) : (s.writeU32 (b + c) v).mem (b + d) = v.toUInt8 := by
+  subst h; exact (mem_writeU32_bytes s _ v).1
+theorem m_w32_b1 (h : d = c + 1) : (s.writeU32 (b + c) v).mem (b + d) = (v >>> 8).toUInt8 := by
+  subst h; rw [← UInt64.add_assoc]; exact (mem_writeU32_bytes s _ v).2.1
+theorem m_w32_b2 (h : d = c + 2) : (s.writeU32 (b + c) v).mem (b + d) = (v >>> 16).toUInt8 := by
+  subst h; rw [← UInt64.add_assoc]; exact (mem_writeU32_bytes s _ v).2.2.1
+theorem m_w32_b3 (h : d = c + 3) : (s.writeU32 (b + c) v).mem (b + d) = (v >>> 24).toUInt8 := by
+  subst h; rw [← UInt64.add_assoc]; exact (mem_writeU32_bytes s _ v).2.2.2
+end w32
+
+theorem bytesAt_writeU32 (s : SvmState) (a : UInt64) (v : UInt32) : bytesAt (s.writeU32 a v).mem a 4 = tagBytes v := by
+  obtain ⟨b0, b1, b2, b3⟩ := mem_writeU32_bytes s a v
+  rw [bytesAt_four, b0, b1, b2, b3]; rfl
+
+set_option maxHeartbeats 1000000 in
+set_option linter.unusedSimpArgs false in
+/-- lean-svm's `tokenTransferCheckedSigned` (the program signs for `pda` with seeds `[tag, key at keySeed, bump]`),
+under the token program's spec: what `TokenMoved` says, with the call's 448 bytes of stack the only other
+bytes written. And under Agave's signer rule: if the caller does not hold `pda`'s signature (the case for an
+address no key controls), the call succeeded only because `pda` is the address those seeds derive with the
+caller's program id. -/
+theorem tokenTransferCheckedSigned_ok {tp source mint dest pda : AccountView} {amt : UInt64} {dec : UInt8}
+    {tag : UInt32} {keySeed : Ptr} {bump : UInt8} {s s' : SvmState} {u : Unit}
+    {K : UInt64 × UInt64 × UInt64 × UInt64}
+    (hsp : 448 ≤ s.stackSp.toNat)
+    (htp : AboveStack s.stackSp tp) (hsrc : AboveStack s.stackSp source) (hmint : AboveStack s.stackSp mint)
+    (hdst : AboveStack s.stackSp dest) (hpda : AboveStack s.stackSp pda) (hks : AboveStack s.stackSp keySeed)
+    (hT : TransferCheckedSpec s.cpiHandler K) (hprog : key s (tp + 8) = K)
+    (hap : Apart (source + 152) (dest + 152))
+    (hmax : s.readU64 (source + 80) ≤ 10485760 ∧ s.readU64 (dest + 80) ≤ 10485760)
+    (h : tokenTransferCheckedSigned tp source mint dest pda amt dec tag keySeed bump s = .ok u s') :
+    TokenMoved s s' (s.stackSp - 448) s.stackSp source mint dest pda amt dec ∧
+    ∀ (cs : ByteArray → Prop) (progId : ByteArray), AgaveSigners s.cpiHandler cs progId →
+      ¬ cs (bytesAt s.mem (pda + 8) 32) →
+      createProgramAddress [tagBytes tag, bytesAt s.mem keySeed 32, ⟨#[bump]⟩] progId =
+        some (bytesAt s.mem (pda + 8) 32) := by
+  have h448 : (s.stackSp - 448).toNat + 448 = s.stackSp.toNat := by
+    rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by simpa using hsp))]; simp; omega
+  have e : s.stackSp - 104 - 344 = s.stackSp - 448 := by
+    rw [UInt64.sub_eq_add_neg, UInt64.sub_eq_add_neg, UInt64.sub_eq_add_neg, UInt64.add_assoc]; rfl
+  rw [tokenTransferCheckedSigned_eq] at h
+  unfold stackAlloc storeU64 storeU32 storeU8 at h
+  simp only [UInt64.add_assoc, UInt64.reduceAdd] at h
+  obtain ⟨_, _, h1, h⟩ := bind_ok h
+  simp only [rawStackAlloc, UInt64.reduceAdd, UInt64.reduceAnd, SvmStep.ok.injEq] at h1
+  obtain ⟨rfl, rfl⟩ := h1
+  have hbN : (s.stackSp - 104).toNat + 104 = s.stackSp.toNat := by
+    rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by simp; omega))]; simp; omega
+  have hbR : (s.stackSp - 104).toNat + 4096 < 2 ^ 64 := by obtain ⟨h1, h2⟩ := htp; omega
+  rw [← e] at h448 ⊢
+  generalize s.stackSp - 104 = b at h hbN hbR h448 ⊢
+  repeat
+    obtain ⟨_, _, h1, h⟩ := bind_ok h
+    simp only [rawStoreU64, rawStoreU32, rawStoreU8, SvmStep.ok.injEq] at h1
+    obtain ⟨-, rfl⟩ := h1
+  have hsp' : b.toNat ≤ s.stackSp.toNat := by omega
+  obtain ⟨S1, hS1, h⟩ : ∃ S1 : SvmState, S1 = _ ∧ cpiExecTC tp b amt dec (b + 88) S1 = .ok u s' := ⟨_, rfl, h⟩
+  have fact (a : UInt64) (ha : AboveStack s.stackSp a) (c : UInt64) (hc : c.toNat ≤ 2 ^ 20) :
+      b.toNat + 104 ≤ (a + c).toNat ∧ (a + c).toNat + 8 < 2 ^ 64 := by
+    obtain ⟨h1, h2⟩ := ha; rw [UInt64.toNat_add]; omega
+  have frS : ∀ x : UInt64, x.toNat < b.toNat ∨ s.stackSp.toNat ≤ x.toNat → S1.mem x = s.mem x := by
+    intro x hx; rw [← hbN] at hx; rw [hS1]
+    simp (disch := frame_disch) only [m_w64_out, m_w8_out, m_w32_out]
+  have fw : ∀ a : UInt64, s.stackSp.toNat ≤ a.toNat ∧ a.toNat + 2 ^ 23 < 2 ^ 64 → S1.readU64 a = s.readU64 a :=
+    fun a ha => frame_word frS (by omega)
+  have fb : ∀ a : UInt64, s.stackSp.toNat ≤ a.toNat ∧ a.toNat + 2 ^ 23 < 2 ^ 64 → bytesAt S1.mem a 32 = bytesAt s.mem a 32 :=
+    fun a ha => frame_bytes frS (by omega)
+  have hsS : S1.stackSp = b := by rw [hS1]; simp
+  have hsp'' : S1.stackSp.toNat ≤ s.stackSp.toNat := hsS ▸ hsp'
+  have hm := cpiExecTC_transfer (S := S1) (by rw [hS1]; simp; omega) (htp.mono hsp'') (hsrc.mono hsp'')
+    (hmint.mono hsp'') (hdst.mono hsp'') (hpda.mono hsp'')
+    (by rw [hS1]; simp (disch := frame_disch) only [readU64_writeU64_same, rd_w64_off, rd_w8_off, rd_w32_off])
+    (by rw [hS1]; simp (disch := frame_disch) only [readU64_writeU64_same, rd_w64_off, rd_w8_off, rd_w32_off])
+    (by rw [hS1]; simp (disch := frame_disch) only [readU64_writeU64_same, rd_w64_off, rd_w8_off, rd_w32_off])
+    (by rw [hS1]; simp (disch := frame_disch) only [readU64_writeU64_same, rd_w64_off, rd_w8_off, rd_w32_off])
+    (K := K) (by rw [hS1]; simpa using hT)
+    (by rw [← hprog]; unfold key; simp only [UInt64.add_assoc, UInt64.reduceAdd]
+        rw [fw _ (htp.add 8 (by decide)), fw _ (htp.add 16 (by decide)), fw _ (htp.add 24 (by decide)),
+          fw _ (htp.add 32 (by decide))])
+    hap (by rw [fw _ (hsrc.add 80 (by decide)), fw _ (hdst.add 80 (by decide))]; exact hmax) h
+  have hhS : S1.cpiHandler = s.cpiHandler := by rw [hS1]; simp
+  rw [hsS] at hm
+  obtain ⟨hm1, t, frT, hpd⟩ := hm
+  refine ⟨hm1.widen frS (by omega) hsp' hsrc hmint hdst hpda, fun cs progId hA hns => ?_⟩
+  rw [← fb _ (hpda.add 8 (by decide))] at hns ⊢
+  obtain ⟨g, hg, hd⟩ := hpd cs progId (hhS ▸ hA) hns
+  have h88 : (b + 88 == 0) = false := by
+    simp only [beq_eq_false_iff_ne, ne_eq, ← UInt64.toNat_inj, UInt64.toNat_add]; simp; omega
+  have frTS : ∀ a : UInt64, b.toNat ≤ a.toNat → t.mem a = S1.mem a := fun a ha => frT a (Or.inr ha)
+  have rT : ∀ c : UInt64, c.toNat < 4000 → t.readU64 (b + c) = S1.readU64 (b + c) := fun c hc =>
+    readU64_congr fun k hk => frTS _ (by
+      have := UInt64.lt_iff_toNat_lt.mp hk; simp at this; rw [UInt64.toNat_add, UInt64.toNat_add]; omega)
+  simp only [h88, Bool.false_eq_true, ite_false, UInt64.reduceToNat] at hg
+  simp only [decodeSeeds, decodeSeedGroup.readU64m, List.mem_singleton, readU64_mk, UInt64.add_assoc,
+    UInt64.reduceAdd] at hg
+  have peel : ∀ c : UInt64, c.toNat < 4000 → t.readU64 (b + c) = S1.readU64 (b + c) := rT
+  rw [peel 88 (by decide), peel 96 (by decide)] at hg
+  have r88 : S1.readU64 (b + 88) = b + 40 := by
+    rw [hS1]; simp (disch := frame_disch) only [readU64_writeU64_same, rd_w64_off, rd_w8_off, rd_w32_off]
+  have r96 : S1.readU64 (b + 96) = 3 := by
+    rw [hS1]; simp (disch := frame_disch) only [readU64_writeU64_same, rd_w64_off, rd_w8_off, rd_w32_off]
+  rw [r88, r96] at hg
+  simp only [UInt64.reduceToNat, decodeSeedGroup, decodeSeedGroup.readU64m, readU64_mk, UInt64.add_assoc,
+    UInt64.reduceAdd] at hg
+  rw [peel 40 (by decide), peel 48 (by decide), peel 56 (by decide), peel 64 (by decide), peel 72 (by decide),
+    peel 80 (by decide)] at hg
+  have rs : S1.readU64 (b + 40) = b + 32 ∧ S1.readU64 (b + 48) = 4 ∧ S1.readU64 (b + 56) = keySeed ∧
+      S1.readU64 (b + 64) = 32 ∧ S1.readU64 (b + 72) = b + 36 ∧ S1.readU64 (b + 80) = 1 := by
+    rw [hS1]; refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩ <;>
+      simp (disch := frame_disch) only [readU64_writeU64_same, rd_w64_off, rd_w8_off, rd_w32_off]
+  rw [rs.1, rs.2.1, rs.2.2.1, rs.2.2.2.1, rs.2.2.2.2.1, rs.2.2.2.2.2] at hg
+  simp only [UInt64.reduceToNat] at hg
+  rw [show min 4 33 = 4 from rfl, show min 32 33 = 32 from rfl, show min 1 33 = 1 from rfl] at hg
+  subst hg
+  have hsN : S1.stackSp.toNat = b.toNat := by rw [hsS]
+  have hk1 : bytesAt t.mem keySeed 32 = bytesAt s.mem keySeed 32 := by
+    rw [frame_bytes frT (by have := hks.add 0 (by decide); rw [UInt64.add_zero] at this; omega)]
+    exact fb _ (by have := hks.add 0 (by decide); rw [UInt64.add_zero] at this; exact this)
+  have hk0 : bytesAt t.mem (b + 32) 4 = tagBytes tag := by
+    rw [bytesAt_four]; simp only [UInt64.add_assoc, UInt64.reduceAdd]
+    have m : ∀ c : UInt64, c.toNat < 4000 → t.mem (b + c) = S1.mem (b + c) := fun c hc =>
+      frTS _ (by rw [UInt64.toNat_add]; omega)
+    rw [m 32 (by decide), m 33 (by decide), m 34 (by decide), m 35 (by decide), hS1]
+    simp (disch := frame_disch) only [m_w64_off, m_w8_off, m_w32_b0, m_w32_b1, m_w32_b2, m_w32_b3]
+    rfl
+  have hk2 : bytesAt t.mem (b + 36) 1 = ⟨#[bump]⟩ := by
+    rw [bytesAt_one, frTS _ (by rw [UInt64.toNat_add]; simp; omega), hS1]
+    simp (disch := frame_disch) only [m_w64_off, mem_writeU8_self]
+  rw [hk0, hk1, hk2] at hd
+  exact hd
 
 end Kit
