@@ -70,7 +70,7 @@ proven:
 	$(LAKE) build Spec
 
 AUTO = Examples.Noop:noop Examples.Counter:counter Examples.Vault:vault Examples.HashCheck:hashcheck \
-	RefProgs.CallTest:calltest
+	RefProgs.CallTest:calltest RefProgs.MulDivTest:muldivtest
 autoproof:
 	$(LAKE) build Examples RefProgs
 	mkdir -p build/lsvm/build Spec/Auto

@@ -97,12 +97,12 @@ both sides peeled (its address and value left as goals). -/
 macro "agree_tac" : tactic => `(tactic| (
   show Agree _ _
   repeat' (first
-    | exact agree_refl _
+    | with_reducible exact agree_refl _
     | apply agree_w64_l (by decide) | apply agree_w64_r (by decide)
     | apply agree_w32_l (by decide) | apply agree_w32_r (by decide)
     | apply agree_w16_l (by decide) | apply agree_w16_r (by decide)
     | apply agree_w8_l (by decide) | apply agree_w8_r (by decide)
     | apply agree_w64 | apply agree_w32 | apply agree_w16 | apply agree_w8 | apply agree_wbytes
-    | rfl)))
+    | with_reducible rfl)))
 
 end Spec
