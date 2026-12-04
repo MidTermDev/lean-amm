@@ -191,9 +191,6 @@ def tcRead (k : Nat) : Bool :=
   (40 ≤ k && k < 50) || (56 ≤ k && k < 66) || (72 ≤ k && k < 82) || (88 ≤ k && k < 98) || (104 ≤ k && k < 155) ||
   (160 ≤ k && k < 211) || (216 ≤ k && k < 267) || (272 ≤ k && k < 323) || (328 ≤ k && k < 338)
 
-/-- An account in the input region, with its fields and data before the end of memory. -/
-def InInput (a : UInt64) : Prop := inputStart.toNat ≤ a.toNat ∧ a.toNat + 2 ^ 24 < 2 ^ 64
-
 theorem tcBuf_sh {m1 m2 : SvmState} {b1 b2 tp src mint dst auth amt : UInt64} {dec : UInt8}
     (hb1 : b1.toNat + 344 ≤ inputStart.toNat) (hb2 : b2.toNat + 344 ≤ inputStart.toNat)
     (hag : ∀ a : UInt64, inputStart.toNat ≤ a.toNat → m1.mem a = m2.mem a)

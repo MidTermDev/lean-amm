@@ -73,7 +73,9 @@ theorem entry_loop (o : Out) : ∀ (k : Nat) (reg : Nat → UInt64) (env : SvmSt
 /-- The swap function at 1451 does what `LeanAmm.swap` does, for memories satisfying `H`: called with its four
 arguments in r1..r4 on a memory `e` that agrees from the input region up with the source's `s` (and is `s`
 otherwise, but for bytes), it returns the source's exit code, and leaves a memory agreeing with the source's from
-the input region up.
+the input region up. Its program id and instruction (r2, r3) and its eleven accounts (from r1) lie in the input
+region (`SwapAccts`; the build and the source keep their stacks at different addresses, so a pointer into the stack
+would read different bytes on the two sides).
 
 `H` is needed: the token transfers' `sol_invoke_signed_c` hands the whole memory and an invocation of raw
 pointers to `s.cpiHandler`, and the build lays out its instruction, account infos and seeds in its own stack
@@ -83,6 +85,7 @@ the accounts (memory from `inputStart` up) and the contents the invocation point
 def SwapRefines (H : SvmState → Prop) : Prop :=
   ∀ (reg : Nat → UInt64) (f : Frame) (e s : SvmState) (o : Out), H s →
     { s with mem := e.mem } = e → AgreeFrom inputStart e s → s.stackSp = 0x200001000 →
+    InInput (reg 2) → InInput (reg 3) → SwapAccts s (reg 1) →
     Halts is ⟨reg, 1451, [f], e⟩ o →
     ∃ e', Returns is f [] ((LeanAmm.swap (reg 1) (reg 2) (reg 3) (reg 4)).runEntry s).1 e' o ∧
       AgreeFrom inputStart e' ((LeanAmm.swap (reg 1) (reg 2) (reg 3) (reg 4)).runEntry s).2
@@ -98,7 +101,7 @@ theorem amm_swap_refines (H : SvmState → Prop) (hS : SwapRefines H) :
   clear h; have h := hrun; clear hrun
   simp [set_apply] at r8 r6 r7 r10
   rw [entry_swap env hp]
-  obtain ⟨hlo, hhi, h2⟩ := hp
+  obtain ⟨hlo, hhi, h2, hix, hprog, hacc⟩ := hp
   rw [show skipV env 17179869192 (env.readU64 17179869184).toNat = ixAt env from rfl] at r8
   generalize ixAt env = c at *
   generalize env.readU64 17179869184 = n at *
@@ -126,7 +129,8 @@ theorem amm_swap_refines (H : SvmState → Prop) (hS : SwapRefines H) :
       rw [halts_iff] at h; simp [step, set_apply] at h
       have hag : AgreeFrom inputStart ((env.writeU64 8589938680 (c + 8)).writeU64 8589938672 (c + 8 + env.readU64 c))
           env := ((AgreeFrom.refl _ env).write64_left _ (by decide)).write64_left _ (by decide)
-      obtain ⟨e', ⟨reg', e0, -, -, -, -, -, h⟩, hag'⟩ := hS _ _ _ env _ hH rfl hag hsp h
+      obtain ⟨e', ⟨reg', e0, -, -, -, -, -, h⟩, hag'⟩ := hS _ _ _ env _ hH rfl hag hsp
+        (by simpa [set_apply] using hprog) (by simpa [set_apply] using hix) (by simpa [set_apply, alu64] using hacc) h
       simp [set_apply, r7] at e0 h
       rw [halts_iff] at h; simp [step, e0] at h
       obtain ⟨rfl, rfl⟩ := h

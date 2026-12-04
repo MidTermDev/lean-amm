@@ -17,11 +17,20 @@ open LeanSVM
 /-- Where the instruction's length is: after the accounts, walked as lean-svm walks them from 0x400000008. -/
 def ixAt (env : SvmState) : UInt64 := skipV env 0x400000008 (env.readU64 0x400000000).toNat
 
+/-- An address in the input region, with 16 MiB before the end of memory (room for an account's fields and data). -/
+def InInput (a : UInt64) : Prop := inputStart.toNat ≤ a.toNat ∧ a.toNat + 2 ^ 24 < 2 ^ 64
+
+/-- The first eleven accounts from `a0`, walked as lean-svm walks them, lie in the input region, each with at most
+10 MiB of data (Solana's limit). -/
+def SwapAccts (s : SvmState) (a0 : UInt64) : Prop :=
+  ∀ k ≤ 10, InInput (skipV s a0 k) ∧ (s.readU64 (skipV s a0 k + 80)).toNat ≤ 10485760
+
 /-- A swap: the instruction's first byte, after the 8-byte length that follows the accounts, is 2, and the
-instruction lies in the input region (as it does for every input the runtime lays out: the walk only moves up from
-0x400000008 by account sizes, which are small). -/
+instruction, the program id after it and the accounts lie in the input region (as they do for every input the
+runtime lays out: the walk only moves up from 0x400000008 by account sizes, which are small). -/
 def SwapIx (env : SvmState) : Prop :=
-  inputStart.toNat ≤ (ixAt env).toNat ∧ (ixAt env).toNat + 9 ≤ 2 ^ 64 ∧ env.readU8 (ixAt env + 8) = 2
+  inputStart.toNat ≤ (ixAt env).toNat ∧ (ixAt env).toNat + 9 ≤ 2 ^ 64 ∧ env.readU8 (ixAt env + 8) = 2 ∧
+    InInput (ixAt env + 8) ∧ InInput (ixAt env + 8 + env.readU64 (ixAt env)) ∧ SwapAccts env 0x400000008
 
 theorem entry_swap (env : SvmState) (hp : SwapIx env) :
     (LeanAmm.entrypoint inputStart).runEntry env =
@@ -32,7 +41,7 @@ theorem entry_swap (env : SvmState) (hp : SwapIx env) :
         else (Err.notEnoughAccountKeys, env)
       else (Err.invalidInstructionData, env) := by
   unfold LeanAmm.entrypoint
-  have h2 : env.readU8 (ixAt env + 8) = 2 := hp.2.2
+  have h2 : env.readU8 (ixAt env + 8) = 2 := hp.2.2.1
   unfold ixAt at h2 ⊢
   simp only [SolanaM.runEntry, ↓bind_apply, Input.parseIxOnly, Input.numAccounts, Input.firstAccount, rawLoadU64,
     andThen_ok, skipAccounts_eq', Pure.pure, SolanaM.pure, inputStart, UInt64.reduceAdd, loadU8, rawLoadU8, UInt64.add_zero, h2]
