@@ -1,4 +1,6 @@
 import Kit.Step
+import Kit.Mem
+import Kit.MulDiv
 import Kit.Checks
 import Kit.Math
 import Kit.Lamports

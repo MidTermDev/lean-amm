@@ -1,4 +1,5 @@
 import Kit.Math
+import Kit.Mem
 
 /-!
 # Moving lamports without losing any
@@ -84,13 +85,13 @@ theorem moveLamports_ok {src dst : AccountView} {amt : UInt64} {s s' : SvmState}
       have hsrc : bal ((s.writeU64 (src + ABI.accLamportsOffset) (bal s src - amt)).writeU64
           (dst + ABI.accLamportsOffset) (bal s dst + amt)) src = bal s src - amt := by
         unfold bal
-        rw [SvmState.readU64_writeU64_disjoint _ _ _ _ hd.symm hb ha, SvmState.readU64_writeU64_same]
+        rw [Kit.readU64_writeU64_disjoint _ _ _ _ hd.symm hb ha, Kit.readU64_writeU64_same]
       have hdst : bal ((s.writeU64 (src + ABI.accLamportsOffset) (bal s src - amt)).writeU64
           (dst + ABI.accLamportsOffset) (bal s dst + amt)) dst = bal s dst + amt := by
-        unfold bal; rw [SvmState.readU64_writeU64_same]
+        unfold bal; rw [Kit.readU64_writeU64_same]
       rw [hsrc, hdst, sub_toNat h1, add_toNat h2]
       refine ⟨rfl, h1, rfl, by omega, fun x hx1 hx2 => ?_, rfl⟩
-      rw [SvmState.mem_writeU64_outside _ _ _ _ hb hx2, SvmState.mem_writeU64_outside _ _ _ _ ha hx1]
+      rw [Kit.mem_writeU64_outside _ _ _ _ hb hx2, Kit.mem_writeU64_outside _ _ _ _ ha hx1]
     · cases h
   · cases h
 

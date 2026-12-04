@@ -1,4 +1,4 @@
-import Kit.Step
+import Kit.MulDiv
 
 /-!
 # Overflow-safe arithmetic
@@ -11,7 +11,7 @@ number equation, the form a proof about a program uses.
 
 namespace Kit
 
-open LeanSVM LeanSVM.Math
+open LeanSVM
 
 /-- Checked multiplication: fails with `Err.arithmeticOverflow` when the product does not fit in 64 bits. -/
 @[inline] def checkedMul64 (a b : UInt64) : SolanaM UInt64 := do
@@ -102,10 +102,10 @@ theorem checkedMul64_ok {a b r : UInt64} {s s' : SvmState} (h : checkedMul64 a b
 stack were used: given `n ≥ 8` bytes of stack below the stack pointer, `n - 8` remain. Memory outside the
 8 bytes below the stack pointer is unchanged. -/
 theorem mulDiv64_ok {a b d q : UInt64} {s s' : SvmState} (n : Nat) (hsp : n ≤ s.stackSp.toNat) (h8 : 8 ≤ n)
-    (h : mulDiv64 a b d s = .ok q s') :
+    (h : LeanSVM.Math.mulDiv64 a b d s = .ok q s') :
     0 < d.toNat ∧ q.toNat = a.toNat * b.toNat / d.toNat ∧ n - 8 ≤ s'.stackSp.toNat ∧
       (∀ x : UInt64, (x < s.stackSp - 8 ∨ s.stackSp ≤ x) → s'.mem x = s.mem x) := by
-  obtain ⟨hd, hq, hst, hm⟩ := mulDiv64_ok_spec a b d q s s' (by omega) h
+  obtain ⟨hd, hq, hst, hm⟩ := MD.mulDiv64_ok_spec a b d q s s' (by omega) (MD.slow_eq ▸ h)
   refine ⟨hd, hq, ?_, hm⟩
   rcases hst with h1 | h1
   · rw [h1]; omega
@@ -115,9 +115,9 @@ theorem mulDiv64_ok {a b d q : UInt64} {s s' : SvmState} (n : Nat) (hsp : n ≤ 
 
 /-- The same for the rounded-up quotient `⌈a·b/d⌉`. -/
 theorem mulDiv64Ceil_ok {a b d q : UInt64} {s s' : SvmState} (n : Nat) (hsp : n ≤ s.stackSp.toNat) (h8 : 8 ≤ n)
-    (h : mulDiv64Ceil a b d s = .ok q s') :
+    (h : LeanSVM.Math.mulDiv64Ceil a b d s = .ok q s') :
     0 < d.toNat ∧ q.toNat = (a.toNat * b.toNat + d.toNat - 1) / d.toNat ∧ n - 8 ≤ s'.stackSp.toNat := by
-  obtain ⟨hd, hq, hst, _⟩ := mulDiv64Ceil_ok_spec a b d q s s' (by omega) h
+  obtain ⟨hd, hq, hst, _⟩ := MD.mulDiv64Ceil_ok_spec a b d q s s' (by omega) (MD.ceil_eq ▸ h)
   refine ⟨hd, hq, ?_⟩
   rcases hst with h1 | h1
   · rw [h1]; omega

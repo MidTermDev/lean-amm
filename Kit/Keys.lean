@@ -1,4 +1,5 @@
 import Kit.Checks
+import Kit.Mem
 
 /-!
 # Storing a key
@@ -56,27 +57,17 @@ theorem copyKey_ok {dst src : Ptr} {s s' : SvmState} {u : Unit} (hb : dst ≤ 0x
   have d32 : dst + 24 + 8 ≤ dst + 16 ∨ dst + 16 + 8 ≤ dst + 24 := by addr_omega
   refine ⟨?_, fun x hx => ?_, rfl⟩
   · unfold key
-    simp only [SvmState.readU64_writeU64_same,
-      SvmState.readU64_writeU64_disjoint _ _ _ _ d10 b1 b0, SvmState.readU64_writeU64_disjoint _ _ _ _ d20 b2 b0,
-      SvmState.readU64_writeU64_disjoint _ _ _ _ d30 b3 b0, SvmState.readU64_writeU64_disjoint _ _ _ _ d21 b2 b1,
-      SvmState.readU64_writeU64_disjoint _ _ _ _ d31 b3 b1, SvmState.readU64_writeU64_disjoint _ _ _ _ d32 b3 b2]
+    simp only [Kit.readU64_writeU64_same,
+      Kit.readU64_writeU64_disjoint _ _ _ _ d10 b1 b0, Kit.readU64_writeU64_disjoint _ _ _ _ d20 b2 b0,
+      Kit.readU64_writeU64_disjoint _ _ _ _ d30 b3 b0, Kit.readU64_writeU64_disjoint _ _ _ _ d21 b2 b1,
+      Kit.readU64_writeU64_disjoint _ _ _ _ d31 b3 b1, Kit.readU64_writeU64_disjoint _ _ _ _ d32 b3 b2]
   · unfold Outside32 at hx
     have o0 : x < dst ∨ dst + 8 ≤ x := by addr_omega
     have o1 : x < dst + 8 ∨ dst + 8 + 8 ≤ x := by addr_omega
     have o2 : x < dst + 16 ∨ dst + 16 + 8 ≤ x := by addr_omega
     have o3 : x < dst + 24 ∨ dst + 24 + 8 ≤ x := by addr_omega
-    rw [SvmState.mem_writeU64_outside _ _ _ _ b3 o3, SvmState.mem_writeU64_outside _ _ _ _ b2 o2,
-      SvmState.mem_writeU64_outside _ _ _ _ b1 o1, SvmState.mem_writeU64_outside _ _ _ _ b0 o0]
-
-/-- A word reads the same in two states that agree on its 8 bytes. -/
-theorem readU64_congr {s s' : SvmState} {p : Ptr} (h : ∀ k : UInt64, k < 8 → s'.mem (p + k) = s.mem (p + k)) :
-    s'.readU64 p = s.readU64 p := by
-  unfold SvmState.readU64 SvmState.readU32
-  have e0 := h 0 (by decide); rw [UInt64.add_zero] at e0
-  have e1 := h 1 (by decide); have e2 := h 2 (by decide); have e3 := h 3 (by decide)
-  have e4 := h 4 (by decide); have e5 := h 5 (by decide); have e6 := h 6 (by decide)
-  have e7 := h 7 (by decide)
-  simp only [UInt64.add_assoc, UInt64.reduceAdd, e0, e1, e2, e3, e4, e5, e6, e7]
+    rw [Kit.mem_writeU64_outside _ _ _ _ b3 o3, Kit.mem_writeU64_outside _ _ _ _ b2 o2,
+      Kit.mem_writeU64_outside _ _ _ _ b1 o1, Kit.mem_writeU64_outside _ _ _ _ b0 o0]
 
 /-- A key reads the same after a step that changed only the 32 bytes at `dst`, when the key's 32 bytes are
 apart from those and neither runs past the end of memory. -/
