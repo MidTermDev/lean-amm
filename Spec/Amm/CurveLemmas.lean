@@ -48,6 +48,14 @@ theorem alloc_lo {sys pda space key y : UInt64} {tag : UInt32} {bump : UInt8} {S
   have h80 := inIn_add hy 80 (by decide); have e := toNat_add80 hy
   exact alloc_keep hsp hsp' (by omega) hp hlp (away_lt hg (by omega))
 
+@[simp] theorem keyCopy_cpiHandler (s : SvmState) (d src : UInt64) : (keyCopy s d src).cpiHandler = s.cpiHandler := rfl
+
+@[simp] theorem keyCopy_stackSp (s : SvmState) (d src : UInt64) : (keyCopy s d src).stackSp = s.stackSp := rfl
+
+@[simp] theorem writeU16_cpiHandler' (s : SvmState) (a : UInt64) (v : UInt16) : (s.writeU16 a v).cpiHandler = s.cpiHandler := rfl
+
+@[simp] theorem writeU16_stackSp' (s : SvmState) (a : UInt64) (v : UInt16) : (s.writeU16 a v).stackSp = s.stackSp := rfl
+
 theorem nextAcc_ge {s : SvmState} {x : UInt64} (hx : InInput x) (hl : (s.readU64 (x + 80)).toNat ≤ 10485760) :
     x.toNat + 8 ≤ (nextAcc s x).toNat := by
   by_cases hd : s.readU8 x = 255
