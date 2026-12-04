@@ -185,4 +185,22 @@ theorem readSliceVec_mem (s : SvmState) (p : UInt64) (n : Nat) : s.readSliceVec 
   | zero => rfl
   | succ n ih => simp only [SvmState.readSliceVec, M.slice, ih, readBytes_mem, readU64_mem]
 
+/-! A run's steps as propositional rewrites. `SolanaM.bind` unfolds to a `match`, and `simp` reduces a `match` on
+`.ok a s` without a proof, so the kernel then has to see that a program and the program a few steps on are the
+same. It compares the two `match`es' continuations (with the state a variable) and the states at different points
+of the run, and unfolds what it meets, such as `writeBytes` of `Sha256.hash` of symbolic bytes, which it cannot
+finish. With `andThen` and these lemmas, and `simp (config := { implicitDefEqProofs := false })` so that they stay in
+the proof, every step of the run is a rewrite whose two sides the kernel only matches. -/
+
+/-- `SolanaM.bind`'s case split, as a function `simp` rewrites only with `andThen_ok` and `andThen_err`. -/
+def andThen {α β : Type} (r : SvmStep α) (f : α → SolanaM β) : SvmStep β :=
+  match r with | .ok a s => f a s | .err c s => .err c s
+theorem bind_apply {α β : Type} (x : SolanaM α) (f : α → SolanaM β) (s : SvmState) :
+    (x >>= f) s = andThen (x s) f := rfl
+theorem solanaBind_apply {α β : Type} (x : SolanaM α) (f : α → SolanaM β) (s : SvmState) :
+    SolanaM.bind x f s = andThen (x s) f := rfl
+theorem andThen_ok {α β : Type} (a : α) (s : SvmState) (f : α → SolanaM β) : andThen (.ok a s) f = f a s := rfl
+theorem andThen_err {α β : Type} (c : UInt64) (s : SvmState) (f : α → SolanaM β) :
+    andThen (.err c s) f = .err c s := rfl
+
 end Spec
