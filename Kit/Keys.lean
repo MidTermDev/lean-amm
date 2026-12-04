@@ -68,6 +68,26 @@ theorem copyKey_ok {dst src : Ptr} {s s' : SvmState} {u : Unit} (hb : dst ≤ 0x
     rw [SvmState.mem_writeU64_outside _ _ _ _ b3 o3, SvmState.mem_writeU64_outside _ _ _ _ b2 o2,
       SvmState.mem_writeU64_outside _ _ _ _ b1 o1, SvmState.mem_writeU64_outside _ _ _ _ b0 o0]
 
+/-- A word reads the same in two states that agree on its 8 bytes. -/
+theorem readU64_congr {s s' : SvmState} {p : Ptr} (h : ∀ k : UInt64, k < 8 → s'.mem (p + k) = s.mem (p + k)) :
+    s'.readU64 p = s.readU64 p := by
+  unfold SvmState.readU64 SvmState.readU32
+  have e0 := h 0 (by decide); rw [UInt64.add_zero] at e0
+  have e1 := h 1 (by decide); have e2 := h 2 (by decide); have e3 := h 3 (by decide)
+  have e4 := h 4 (by decide); have e5 := h 5 (by decide); have e6 := h 6 (by decide)
+  have e7 := h 7 (by decide)
+  simp only [UInt64.add_assoc, UInt64.reduceAdd, e0, e1, e2, e3, e4, e5, e6, e7]
+
+/-- A key reads the same after a step that changed only the 32 bytes at `dst`, when the key's 32 bytes are
+apart from those and neither runs past the end of memory. -/
+theorem key_congr {s s' : SvmState} {p dst : Ptr} (h : ∀ x, Outside32 x dst → s'.mem x = s.mem x)
+    (hpd : p + 32 ≤ dst ∨ dst + 32 ≤ p) (hp : p ≤ 0xFFFFFFFFFFFFFFDF) (hd : dst ≤ 0xFFFFFFFFFFFFFFDF) :
+    key s' p = key s p := by
+  have w : ∀ o : UInt64, o ≤ 24 → s'.readU64 (p + o) = s.readU64 (p + o) := fun o ho =>
+    readU64_congr fun k hk => h _ (by unfold Outside32; addr_omega)
+  have w0 := w 0 (by decide); rw [UInt64.add_zero] at w0
+  unfold key; rw [w0, w 8 (by decide), w 16 (by decide), w 24 (by decide)]
+
 theorem copyKey_atomic (dst src : Ptr) : Atomic (copyKey dst src) :=
   Atomic.of_eq_ok fun s => ⟨_, _, copyKey_eq dst src s⟩
 
