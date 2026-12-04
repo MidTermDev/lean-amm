@@ -183,6 +183,9 @@ async function loadStakePool() {
   const reserve = await connection.getAccountInfo(stakePool.reserve);
   reserveFree = reserve ? BigInt(reserve.lamports) - 2_282_880n : 0n;
   if (reserveFree < 0n) reserveFree = 0n;
+  epoch = await connection.getEpochInfo().catch(() => epoch);
+  if (!stakeRent) stakeRent = await connection.getMinimumBalanceForRentExemption(sp.STAKE_ACCOUNT_SIZE).catch(() => 0);
+  await loadUnstakes().catch(() => {});
   // lSOL's dollar price, until Jupiter lists one: SOL's, at the pool's rate
   const solUsd = tokens.info(SOL).usd, l = tokens.info(LSOL);
   if (solUsd && LSOL && !(l.usd > 0)) tokens.remember({ ...l, mint: LSOL, symbol: "lSOL", name: "Lean Staked SOL", icon: l.icon || "https://amm.leanclient.app/lsol.png", decimals: 9, verified: true, trusted: true, tokenProgram: amm.TOKEN.toBase58(), usd: solUsd * sp.rate(stakePool) });
@@ -229,7 +232,18 @@ function route(from, to, amount) {
 // lSOL, Lean's staked SOL (an SPL stake pool, web/src/stakepool.js): SOL becomes lSOL at the pool's rate
 // and lSOL becomes SOL from the pool's reserve, with no pool and no slippage in between.
 const LSOL = cfg.lsol?.mint || "";
-let stakePool = null, reserveFree = 0n;
+let stakePool = null, reserveFree = 0n, epoch = null, stakeRent = 0, unstakes = [];
+
+/** The wallet's stake accounts (it is their withdrawer): unstakes on their way, or ready to claim. */
+async function loadUnstakes() {
+  if (!user) { unstakes = []; return; }
+  const list = await connection.getProgramAccounts(sp.STAKE_PROGRAM, { filters: [{ dataSize: sp.STAKE_ACCOUNT_SIZE }, { memcmp: { offset: 44, bytes: user.toBase58() } }] });
+  unstakes = list.map((a) => sp.parseStakeAccount(a.pubkey, a.account.lamports, a.account.data)).filter((x) => x && x.withdrawer.equals(user));
+}
+const reserveSol = () => (reserveFree > 0n ? num(Number(reserveFree) / 1e9) : "0");
+/** Hours until the current epoch ends (slots are about 0.4 s). */
+const epochHoursLeft = () => (epoch ? ((epoch.slotsInEpoch - epoch.slotIndex) * 0.4) / 3600 : null);
+const inHours = (h) => (h == null ? "at the end of the epoch" : h < 1 ? "in under an hour" : `in about ${Math.ceil(h)} h`);
 
 /** Every way to trade `from` for `to`: the AMM's own pool, staking or withdrawing lSOL, and swaps that go
  * through lSOL (SOL → lSOL → token, token → lSOL → SOL). With `amount` null, the shapes alone. */
@@ -259,8 +273,8 @@ function routes(from, to, amount) {
     if (r) {
       const p = r.p, aIsL = key(p.mintA) === LSOL, q = amount ? sp.sellQuote(stakePool, p, amount) : null;
       const minL = q ? amm.atLeast(q.lsol, settings.slip) : 0n;
-      if (!q || sp.withdrawQuote(stakePool, minL) <= reserveFree)
-        out.push({ kind: "sell", p, q, minL, out: q ? q.out : 0n, fee: p.fee, decIn: aIsL ? p.decB : p.decA, decOut: 9, progIn: aIsL ? p.progB : p.progA, progOut: T });
+      if (q && sp.withdrawQuote(stakePool, minL) > reserveFree) out.short = { lsol: q.lsol, p };
+      else out.push({ kind: "sell", p, q, minL, out: q ? q.out : 0n, fee: p.fee, decIn: aIsL ? p.decB : p.decA, decOut: 9, progIn: aIsL ? p.progB : p.progA, progOut: T });
     }
   }
   return out;
@@ -275,6 +289,7 @@ function quote() {
   const amount = parseUnits($("swapIn").value, decIn);
   const all = amount && sel.to ? routes(sel.from, sel.to, amount) : shapes;
   const best = amount ? all.reduce((b, r) => (!b || r.out > b.out ? r : b), null) : shape;
+  const short = amount && !best ? all.short : null; // a sale for SOL that lSOL's instant reserve can't pay
   const out = best && amount ? best.out : 0n;
   let impact = 0, spot = null;
   if (best) {
@@ -287,7 +302,7 @@ function quote() {
   const min = !best || !out ? 0n : best.kind === "sell" ? sp.withdrawQuote(stakePool, best.minL)
     : best.kind === "stake" || best.kind === "unstake" ? out : amm.atLeast(out, settings.slip);
   const progIn = best ? best.progIn : amm.TOKEN, progOut = best ? best.progOut : amm.TOKEN;
-  return { best, decIn, decOut, progIn, progOut, amount, out, min, impact, spot, bal: spendableOf(sel.from, progIn), count: shapes.length };
+  return { best, short, decIn, decOut, progIn, progOut, amount, out, min, impact, spot, bal: spendableOf(sel.from, progIn), count: shapes.length };
 }
 
 /** The transaction for a quote's route. */
@@ -298,6 +313,12 @@ function buildSwap(q) {
   if (b.kind === "unstake") return sp.unstakeTx(stakePool, user, q.amount, settings.prio);
   if (b.kind === "buy") return sp.buyTx(program, stakePool, b.p, user, q.amount, q.min, settings.prio);
   return sp.sellTx(program, stakePool, b.p, user, q.amount, b.minL, settings.prio);
+}
+/** How far below lSOL's own value an lSOL → SOL trade on the market pays (0 when it isn't one). */
+function lsolDiscount(q) {
+  if (!stakePool || !q.best || q.best.kind !== "amm" || sel.from !== LSOL || sel.to !== SOL || !q.amount || !q.out) return 0;
+  const worth = sp.withdrawQuote({ ...stakePool, solWithdrawalFee: { numerator: 0n, denominator: 0n } }, q.amount);
+  return worth ? 1 - Number(q.out) / Number(worth) : 0;
 }
 const impactClass = (x) => (x > 0.05 ? "bad" : x > 0.01 ? "warn" : "good");
 
@@ -357,17 +378,24 @@ function renderSwap() {
   let label, ok = false, danger = false;
   if (!user) { label = "Connect a wallet"; ok = true; }
   else if (!sel.to) label = "Select a token";
+  else if (q.short) label = "Not enough instant SOL right now";
   else if (!q.best) label = q.count ? "Pool is empty" : "No pool for this pair";
   else if (!q.amount) label = "Enter an amount";
   else if (q.amount > q.bal) label = `Insufficient ${sym(sel.from)}`;
   else if (!q.out) label = "Amount too small";
+  else if (lsolDiscount(q) > 0.03) { ok = true; danger = true; label = `Sell ${(lsolDiscount(q) * 100).toFixed(1)}% below lSOL's value`; }
   else { ok = true; danger = q.impact > 0.15; label = danger ? "Swap anyway (high price impact)" : q.impact > 0.05 ? "Swap (high price impact)" : "Review swap"; }
   go.textContent = label; go.disabled = !ok; go.classList.toggle("danger", danger);
 
   const note = $("swapNote");
-  if (sel.to && !q.best) note.innerHTML = `No pool trades ${esc(sym(sel.from))} for ${esc(sym(sel.to))} yet. <a href="#create" id="openThis">Open one</a> and earn its fees.`;
+  const disc = lsolDiscount(q);
+  if (q.short) note.innerHTML = `Selling for SOL pays out of lSOL's instant reserve, which has ${reserveSol()} SOL until it refills ${inHours(epochHoursLeft())}. <a href="#" id="sellForLsol">Sell for lSOL instead</a> (worth ${fmt(sp.withdrawQuote(stakePool, q.short.lsol), 9, 4)} SOL), then unstake it at full value.`;
+  else if (disc > 0.01) note.innerHTML = `<span class="warn">This market pays ${(disc * 100).toFixed(1)}% less than your lSOL is worth.</span> <a href="#stake" id="toUnstake">Unstake at full value instead</a>: ${fmt(sp.stakeWithdrawQuote(stakePool, q.amount), 9, 4)} SOL, ready ${inHours(epochHoursLeft())}.`;
+  else if (sel.to && !q.best) note.innerHTML = `No pool trades ${esc(sym(sel.from))} for ${esc(sym(sel.to))} yet. <a href="#create" id="openThis">Open one</a> and earn its fees.`;
   else if (sel.to && !tokens.info(sel.to).verified) note.innerHTML = `<span class="warn">${esc(sym(sel.to))} isn't verified by Jupiter.</span> Check the mint <a href="${solscan("token", sel.to)}" target="_blank" rel="noopener">${tokens.short(sel.to)}</a> is the token you mean.`;
   else note.textContent = "";
+  if ($("sellForLsol")) $("sellForLsol").onclick = (e) => { e.preventDefault(); sel.to = LSOL; renderSwap(); };
+  if ($("toUnstake")) $("toUnstake").onclick = () => { stake.dir = "out"; $("stIn").value = $("swapIn").value; };
   const link = $("openThis");
   if (link) link.onclick = () => { open.a = sel.from; open.b = sel.to; refreshOpenMints().then(renderOpen); };
 }
@@ -754,21 +782,39 @@ $("openGo").onclick = async () => {
 
 // ------------------------------------------------------------------ staking (lSOL)
 
-const stake = { dir: "in" };
+const stake = { dir: "in", way: null };
 const VOTE = cfg.lsol?.vote || "Ht7wK9baFqZe1SPAkQZWbBzrJWuwQvMWjjSozko1Z48t";
 /** The AMM's own SOL/lSOL pool (not a launch curve), the deepest. */
 const lsolPool = () => pools.filter((p) => !amm.isCurve(p) && [key(p.mintA), key(p.mintB)].sort().join() === [SOL, LSOL].sort().join())
   .sort((x, y) => Number((key(y.mintA) === SOL ? y.resA : y.resB) - (key(x.mintA) === SOL ? x.resA : x.resB)))[0];
 
-/** Unstaking `tokens` of lSOL: instantly from the reserve, or through the SOL/lSOL pool, whichever pays more. */
-function unstakeRoutes(tokens) {
-  const out = [];
-  if (!stakePool) return out;
+/** The ways out of `tokens` of lSOL, each with what it pays and whether it can be taken now. */
+function unstakeWays(tokens) {
+  if (!stakePool || !tokens) return [];
+  const worth = sp.withdrawQuote({ ...stakePool, solWithdrawalFee: { numerator: 0n, denominator: 0n } }, tokens);
+  const h = epochHoursLeft(), ways = [];
+  const full = sp.stakeWithdrawQuote(stakePool, tokens);
+  ways.push({ kind: "delayed", out: full, ok: full >= sp.MIN_DELEGATION,
+    title: "Unstake at full value", sub: full >= sp.MIN_DELEGATION ? `0.1% fee · ready to claim ${inHours(h)}` : "at least 1.002 lSOL (the network's minimum stake)" });
   const instant = sp.withdrawQuote(stakePool, tokens);
-  if (instant > 0n && instant <= reserveFree) out.push({ kind: "reserve", out: instant });
+  ways.push({ kind: "reserve", out: instant, ok: instant > 0n && instant <= reserveFree,
+    title: "Unstake instantly", sub: instant <= reserveFree ? "0.1% fee · from the reserve, now" : `the reserve has ${reserveSol()} SOL now · refills ${inHours(h)}` });
   const p = lsolPool();
-  if (p) { const aToB = key(p.mintA) === LSOL; const o = amm.poolSwapOut(p, aToB, tokens); if (o > 0n) out.push({ kind: "pool", out: o, p, aToB }); }
-  return out.sort((a, b) => (b.out > a.out ? 1 : -1));
+  if (p) {
+    const aToB = key(p.mintA) === LSOL, o = amm.poolSwapOut(p, aToB, tokens);
+    const disc = worth ? 1 - Number(o) / Number(worth) : 0;
+    ways.push({ kind: "pool", out: o, p, aToB, ok: o > 0n, disc,
+      title: "Sell now on the market", sub: disc > 0.005 ? `<span class="${disc > 0.03 ? "bad" : "warn"}">${(disc * 100).toFixed(1)}% below lSOL's value</span> · SOL / lSOL pool` : "SOL / lSOL pool, 0% fee" });
+  }
+  return ways;
+}
+/** The way picked by default: instant if the reserve can pay, else full value, and the market only when it
+ * pays about as much. */
+function defaultWay(ways) {
+  const ok = ways.filter((w) => w.ok);
+  const reserve = ok.find((w) => w.kind === "reserve"), pool = ok.find((w) => w.kind === "pool"), delayed = ok.find((w) => w.kind === "delayed");
+  if (pool && pool.disc < -0.001) return pool; // the market pays more than lSOL's value
+  return reserve || (pool && pool.disc <= 0.005 ? pool : null) || delayed || pool || null;
 }
 
 function renderStake() {
@@ -778,12 +824,17 @@ function renderStake() {
   $("stRate").textContent = rate ? `${rate.toFixed(6)} SOL` : "–";
   $("stTotal").textContent = stakePool ? `${num(Number(stakePool.totalLamports) / 1e9)} SOL` : "–";
   $("stApy").textContent = "≈ 5%";
+  const h = epochHoursLeft();
+  $("stBacking").textContent = stakePool ? `${num(Number(stakePool.totalLamports) / 1e9)} SOL stands behind ${num(Number(stakePool.supply) / 1e9)} lSOL, so 1 lSOL = ${rate.toFixed(4)} SOL. Three ways back to SOL:` : "";
+  $("stEpochLeft").textContent = h == null ? "about 2 days at most" : `this epoch ends ${inHours(h)}`;
+  $("stReserveNow").textContent = stakePool ? `${reserveSol()} SOL now` : "–";
   const p = lsolPool();
   const link = (k) => `<a href="${solscan("account", k)}" target="_blank" rel="noopener">${tokens.short(k)}</a>`;
+  const poolPrice = p ? Number(key(p.mintA) === SOL ? p.resA : p.resB) / Number(key(p.mintA) === SOL ? p.resB : p.resA) : null;
   $("stFacts").innerHTML = fact("Validator", link(VOTE)) + fact("Stake pool", cfg.lsol ? link(cfg.lsol.pool) : "–") + fact("lSOL mint", LSOL ? link(LSOL) : "–")
-    + fact("Fees", "0% to stake · 1% of rewards · 0.1% instant unstake") + fact("Validator commission", "5%")
-    + fact("Instant unstake, from the reserve", stakePool ? `${num(Number(reserveFree) / 1e9)} SOL` : "–")
-    + (p ? fact("SOL / lSOL pool, 0% fee", `${num(Number(key(p.mintA) === SOL ? p.resA : p.resB) / 1e9)} SOL + ${num(Number(key(p.mintA) === SOL ? p.resB : p.resA) / 1e9)} lSOL`) : "")
+    + fact("Fees", "0% to stake · 1% of rewards · 0.1% to unstake") + fact("Validator commission", "5%")
+    + fact("Instant unstake, from the reserve", stakePool ? `${reserveSol()} SOL` : "–")
+    + (p ? fact("SOL / lSOL market", `${num(Number(key(p.mintA) === SOL ? p.resA : p.resB) / 1e9)} SOL + ${num(Number(key(p.mintA) === SOL ? p.resB : p.resA) / 1e9)} lSOL · 1 lSOL = ${poolPrice.toFixed(4)} SOL`, rate && poolPrice < rate * 0.99 ? "warn" : "") : "")
     + fact("Estimated yield", "network staking rewards, less the 5% commission and the pool's 1%");
   const inn = stake.dir === "in";
   $("stTabIn").setAttribute("aria-selected", inn); $("stTabOut").setAttribute("aria-selected", !inn);
@@ -794,33 +845,59 @@ function renderStake() {
   const bal = inn ? spendableOf(SOL, amm.TOKEN) : spendableOf(LSOL, amm.TOKEN);
   $("stBal").textContent = user ? `Balance ${fmt(bal, 9)}` : "";
   const amount = parseUnits($("stIn").value, 9);
-  let out = 0n, route = null;
+  let out = 0n, way = null;
+  const ways = !inn && amount ? unstakeWays(amount) : [];
   if (amount && stakePool) {
     if (inn) out = sp.depositQuote(stakePool, amount);
-    else { route = unstakeRoutes(amount)[0] || null; out = route ? route.out : 0n; }
+    else {
+      way = ways.find((w) => w.kind === stake.way && w.ok) || defaultWay(ways);
+      stake.way = way ? way.kind : null;
+      out = way ? way.out : 0n;
+    }
   }
+  $("stWays").hidden = inn || !ways.length;
+  $("stWays").innerHTML = ways.map((w) => `<button type="button" data-way="${w.kind}" aria-pressed="${way === w}" ${w.ok ? "" : "disabled"}>
+      <span><b>${w.title}</b><small>${w.sub}</small></span><span class="amt2">${w.out ? fmt(w.out, 9, 4) : "–"} SOL</span></button>`).join("");
   $("stOut").value = out ? fmt(out, 9, 6) : "";
-  const usd = (u, lsol) => (solUsd && u ? "≈ " + dollars((Number(u) / 1e9) * solUsd * (lsol ? rate || 1 : 1)) : " ");
+  const usd = (u, lsol) => (solUsd && u ? "≈ " + dollars((Number(u) / 1e9) * solUsd * (lsol ? rate || 1 : 1)) : " ");
   $("stInUsd").textContent = usd(amount, !inn); $("stOutUsd").textContent = usd(out, inn);
   let q = "";
   if (amount && out) {
     if (inn) q = fact("Rate", `1 SOL = ${(1 / (rate || 1)).toFixed(6)} lSOL`) + fact("Route", "Staked with the Lean validator, no slippage");
-    else q = fact("Route", route.kind === "reserve" ? "Instantly from the reserve, at lSOL's rate (0.1% fee)" : "The SOL / lSOL pool, 0% fee")
-      + (route.kind === "pool" ? fact("Minimum received", `${fmt(amm.atLeast(out, settings.slip), 9)} SOL`) : "");
+    else if (way.kind === "pool") q = fact("Minimum received", `${fmt(amm.atLeast(out, settings.slip), 9)} SOL`);
+    else if (way.kind === "delayed") q = fact("You get now", "a stake account of yours, already deactivating") + fact("Claimable", `${inHours(h)}, here or in your wallet`);
   }
   $("stQuote").innerHTML = q;
   const go = $("stGo"); let label, ok = true;
+  go.classList.remove("danger");
   if (!user) label = "Connect a wallet";
   else if (!stakePool) { label = "Loading lSOL…"; ok = false; }
   else if (!amount) { label = "Enter an amount"; ok = false; }
   else if (amount > bal) { label = `Insufficient ${inn ? "SOL" : "lSOL"}`; ok = false; }
-  else if (!out) { label = inn ? "Amount too small" : "More than instant liquidity"; ok = false; }
-  else label = inn ? "Stake" : "Unstake";
+  else if (!out) { label = "Amount too small"; ok = false; }
+  else if (inn) label = "Stake";
+  else if (way.kind === "delayed") label = `Unstake · claim ${inHours(h)}`;
+  else if (way.kind === "reserve") label = "Unstake instantly";
+  else { label = way.disc > 0.03 ? `Sell ${(way.disc * 100).toFixed(1)}% below value` : "Sell for SOL"; go.classList.toggle("danger", way.disc > 0.03); }
   go.textContent = label; go.disabled = !ok;
-  $("stNote").textContent = !inn && amount && !out ? "Larger than what can be unstaked instantly right now. Unstake less, or check back after the next epoch, when the reserve refills." : "";
+  $("stNote").innerHTML = !inn && way?.kind === "pool" && way.disc > 0.01 ? `Selling on the market now pays ${(way.disc * 100).toFixed(1)}% less than your lSOL is worth. Unstaking at full value pays ${fmt(ways[0].out, 9, 4)} SOL ${inHours(h)}.` : "";
   const held = user ? spendableOf(LSOL, amm.TOKEN) : 0n;
   $("stMine").innerHTML = user ? fact("Your lSOL", `${fmt(held, 9)} lSOL`) + fact("Worth", `${fmt(stakePool ? sp.withdrawQuote({ ...stakePool, solWithdrawalFee: { numerator: 0n, denominator: 0n } }, held) : held, 9)} SOL`) : fact("Your lSOL", "connect a wallet to see it");
+  renderUnstakes();
 }
+
+function renderUnstakes() {
+  const mine = epoch ? unstakes.map((s) => ({ s, status: sp.unstakeStatus(s, epoch.epoch) })).filter((x) => x.status !== "active") : [];
+  $("stUnstakesWrap").hidden = !mine.length;
+  $("stUnstakes").innerHTML = mine.map(({ s, status }) => `<div><span><b class="num">${fmt(s.lamports, 9, 4)} SOL</b> <small style="color:var(--ink-3)">${tokens.short(s.pubkey)}</small><br><small class="${status === "ready" ? "good" : ""}">${status === "ready" ? "ready to claim" : `unstaking · ready ${inHours(epochHoursLeft())}`}</small></span>
+      ${status === "ready" ? `<button type="button" class="go" data-claim="${s.pubkey.toBase58()}">Claim</button>` : ""}</div>`).join("");
+}
+$("stUnstakes").onclick = (e) => {
+  const b = e.target.closest("[data-claim]"); if (!b) return;
+  const s = unstakes.find((x) => x.pubkey.toBase58() === b.dataset.claim); if (!s) return;
+  run(b, `Claim ${fmt(s.lamports, 9, 4)} SOL`, () => sp.claimTx(user, s.pubkey, s.lamports, settings.prio));
+};
+$("stWays").onclick = (e) => { const b = e.target.closest("[data-way]"); if (!b || b.disabled) return; stake.way = b.dataset.way; renderStake(); };
 
 $("stTabIn").onclick = () => { stake.dir = "in"; $("stIn").value = ""; renderStake(); };
 $("stTabOut").onclick = () => { stake.dir = "out"; $("stIn").value = ""; renderStake(); };
@@ -833,11 +910,13 @@ $("stGo").onclick = () => {
   const amount = parseUnits($("stIn").value, 9);
   if (!amount || !stakePool) return;
   if (stake.dir === "in") { run($("stGo"), `Stake ${fmt(amount, 9)} SOL`, () => sp.stakeTx(stakePool, user, amount, settings.prio), () => { $("stIn").value = ""; }); return; }
-  run($("stGo"), `Unstake ${fmt(amount, 9)} lSOL`, () => {
-    const r = unstakeRoutes(amount)[0];
-    if (!r) throw new Error("more than can be unstaked instantly right now");
-    return r.kind === "reserve" ? sp.unstakeTx(stakePool, user, amount, settings.prio) : amm.swapTx(program, r.p, user, r.aToB, amount, amm.atLeast(r.out, settings.slip), settings.prio);
-  }, () => { $("stIn").value = ""; });
+  const ways = unstakeWays(amount), w = ways.find((x) => x.kind === stake.way && x.ok) || defaultWay(ways);
+  if (!w) return;
+  const label = w.kind === "delayed" ? `Unstake ${fmt(amount, 9)} lSOL` : w.kind === "reserve" ? `Unstake ${fmt(amount, 9)} lSOL instantly` : `Sell ${fmt(amount, 9)} lSOL`;
+  run($("stGo"), label, async () => w.kind === "delayed" ? sp.delayedUnstakeTx(stakePool, user, new PublicKey(VOTE), amount, stakeRent || await connection.getMinimumBalanceForRentExemption(sp.STAKE_ACCOUNT_SIZE), settings.prio)
+    : w.kind === "reserve" ? sp.unstakeTx(stakePool, user, amount, settings.prio)
+    : amm.swapTx(program, w.p, user, w.aToB, amount, amm.atLeast(w.out, settings.slip), settings.prio),
+  () => { $("stIn").value = ""; if (w.kind === "delayed") toast("Unstaking", `Your SOL is claimable ${inHours(epochHoursLeft())}, under “Your unstakes” on this page, or from your wallet's staking view.`, "ok"); });
 };
 
 

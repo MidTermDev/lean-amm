@@ -320,6 +320,17 @@
   .tabs2 { display: flex; gap: 4px; background: var(--paper-2); padding: 4px; }
   .tabs2 button { flex: 1; border: 0; background: none; padding: 9px; cursor: pointer; font-weight: 600; color: var(--ink-2); }
   .tabs2 button[aria-selected="true"] { background: var(--paper); color: var(--accent); }
+  .ways { display: grid; gap: 6px; margin-top: 12px; }
+  .ways button { display: flex; justify-content: space-between; align-items: center; gap: 10px; text-align: left; border: 1px solid var(--paper-3); background: var(--paper); color: var(--ink); padding: 10px 12px; cursor: pointer; font: inherit; }
+  .ways button[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
+  .ways button:disabled { opacity: .55; cursor: not-allowed; }
+  .ways b { display: block; font-weight: 600; } .ways small { display: block; color: var(--ink-3); font-size: 12px; margin-top: 2px; }
+  .ways .amt2 { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .peg { border: 1px solid var(--paper-3); background: var(--paper-2); padding: 12px 14px; margin: 14px 0; color: var(--ink); font-size: 14px; }
+  .peg b { font-weight: 600; } .peg ol { margin: 8px 0 0; padding-left: 18px; } .peg li { margin: 3px 0; }
+  .unstakes { display: grid; gap: 6px; }
+  .unstakes div { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+  .unstakes .go { width: auto; padding: 6px 14px; margin: 0; font-size: 13px; }
   .pcts { display: flex; gap: 6px; }
   .pcts button { flex: 1; }
 
@@ -471,6 +482,14 @@
       <div class="explain">
         <h2>Stake SOL with Lean</h2>
         <p>Stake SOL and get lSOL, Lean's staked SOL. lSOL rises against SOL as staking rewards come in, stays yours to trade, and turns back into SOL whenever you like. The SOL behind it is delegated to the Lean validator, a Solana validator written in Lean.</p>
+        <div class="peg" id="stPeg">
+          <b>Every lSOL is backed by staked SOL, on-chain.</b> <span id="stBacking"></span>
+          <ol>
+            <li><b>Unstake at full value</b>: your lSOL becomes a stake account of your own, which turns into SOL when the epoch ends (<span id="stEpochLeft">about 2 days at most</span>). Then you claim it here, or from your wallet.</li>
+            <li><b>Unstake instantly</b> from the pool's reserve, when it has SOL (<span id="stReserveNow">–</span>). The reserve refills each epoch.</li>
+            <li><b>Sell on the SOL / lSOL market</b> right away, at whatever its price is. That can be below what lSOL is worth.</li>
+          </ol>
+        </div>
         <div class="stats">
           <div class="stat"><span class="tag">1 lSOL</span><b id="stRate">–</b></div>
           <div class="stat"><span class="tag">total staked</span><b id="stTotal">–</b></div>
@@ -493,10 +512,15 @@
           <div class="row"><input class="amt" id="stOut" readonly tabindex="-1" placeholder="0"><span class="tok" id="stOutTok" style="cursor:default"></span></div>
           <div class="sub"><span class="num" id="stOutUsd">&nbsp;</span></div>
         </div>
+        <div class="ways" id="stWays" hidden></div>
         <div class="facts" id="stQuote"></div>
         <button class="go" id="stGo" type="button">Connect a wallet</button>
         <p class="note" id="stNote"></p>
         <div class="facts" id="stMine" style="border-top:1px solid var(--paper-3);margin-top:14px;padding-top:12px"></div>
+        <div id="stUnstakesWrap" hidden style="border-top:1px solid var(--paper-3);margin-top:12px;padding-top:12px">
+          <div style="font-weight:600;margin-bottom:8px">Your unstakes</div>
+          <div class="unstakes" id="stUnstakes"></div>
+        </div>
       </div>
     </div>
   </section>

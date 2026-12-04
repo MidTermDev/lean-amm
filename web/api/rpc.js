@@ -19,9 +19,16 @@ const key58 = (k) => Buffer.from([...k].reduce((n, c) => n * 58n + BigInt(B58.in
 const STAKE_POOL_KEY = key58(STAKE_POOL_PROGRAM), LSOL_POOL_KEY = key58(LSOL_POOL);
 const PROGRAM_KEY = key58(PROGRAM);
 
+// the stake program: lSOL's full-value unstake leaves the user a stake account, deactivated, which they claim
+const STAKE_KEY = key58("Stake11111111111111111111111111111111111111");
+
+/** A getProgramAccounts of the stake program for one withdrawer's accounts (the page's unstakes list). */
+const walletStakes = (params) => params[0] === "Stake11111111111111111111111111111111111111"
+  && Array.isArray(params[1]?.filters) && params[1].filters.some((f) => f?.memcmp?.offset === 44 && typeof f.memcmp.bytes === "string" && f.memcmp.bytes.length >= 32);
+
 /** Is this transaction (base64, legacy or v0) one the page builds? Every instruction's program must be one
- * the page calls (or a wallet's memo or Lighthouse check), and one of them this program, or lSOL's stake
- * pool with the pool named. A program called is always among a message's own keys, never a lookup table's. */
+ * the page calls (or a wallet's memo or Lighthouse check), and one of them this program, lSOL's stake
+ * pool with the pool named, or the stake program (claiming an unstake). A program called is always among a message's own keys, never a lookup table's. */
 const PAGE_PROGRAMS = [
   "11111111111111111111111111111111", "ComputeBudget111111111111111111111111111111", "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
   "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL", "metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s",
@@ -49,7 +56,7 @@ function pageTransaction(base64) {
     const k = b[o++];
     if (k >= keys) return false;
     const p = key(k);
-    if (p.equals(PROGRAM_KEY) || (p.equals(STAKE_POOL_KEY) && named(LSOL_POOL_KEY))) ours = true;
+    if (p.equals(PROGRAM_KEY) || (p.equals(STAKE_POOL_KEY) && named(LSOL_POOL_KEY)) || p.equals(STAKE_KEY)) ours = true;
     else if (!PAGE_PROGRAMS.some((q) => q.equals(p))) return false;
     skip(1); skip(1); // its accounts, its data
   }
@@ -94,7 +101,7 @@ export default async function handler(req, res) {
     if (!(params[1]?.encoding === "base64" && pageTransaction(params[0]))) return refuse(res, id, "only the page's own transactions are sent from here");
     params[1] = { encoding: "base64", skipPreflight: false, preflightCommitment: "confirmed", maxRetries: Math.min(5, Number(params[1].maxRetries) || 0) };
   }
-  if (method === "getProgramAccounts" && params[0] !== PROGRAM) return refuse(res, id, "only this program's accounts are listed here");
+  if (method === "getProgramAccounts" && params[0] !== PROGRAM && !walletStakes(params)) return refuse(res, id, "only this program's accounts, or one wallet's stake accounts, are listed here");
   if (method === "getMultipleAccounts" && !(Array.isArray(params[0]) && params[0].length <= 100)) return refuse(res, id, "at most 100 accounts at a time");
   if (method === "getSignatureStatuses" && !(Array.isArray(params[0]) && params[0].length <= 50)) return refuse(res, id, "at most 50 signatures at a time");
   try {

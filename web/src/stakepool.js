@@ -8,7 +8,10 @@ import { Buffer } from "buffer";
 
 export const STAKE_POOL_PROGRAM = new PublicKey("SPoo1Ku8WFXoNDMHPsrGSTSG1Y47rzgn41SLUNakuHy");
 export const STAKE_PROGRAM = new PublicKey("Stake11111111111111111111111111111111111111");
-const DEPOSIT_SOL = 14, WITHDRAW_SOL = 16;
+const DEPOSIT_SOL = 14, WITHDRAW_SOL = 16, WITHDRAW_STAKE = 10;
+export const STAKE_ACCOUNT_SIZE = 200;
+/** The network's minimum delegation: a stake account split off an active one must hold at least this. */
+export const MIN_DELEGATION = 1_000_000_000n;
 
 const key = (b, o) => new PublicKey(b.subarray(o, o + 32));
 const u64 = (b, o) => b.readBigUInt64LE(o);
@@ -23,7 +26,7 @@ export function parseStakePool(address, data, program = STAKE_POOL_PROGRAM) {
   const option = () => { const some = b[o++]; const k = some ? key(b, o) : null; if (some) o += 32; return k; };
   future(); // next_epoch_fee
   option(); option(); // preferred deposit / withdraw validators
-  fee(); fee(); future(); o += 1; // stake deposit fee, stake withdrawal fee, next, referral
+  fee(); const stakeWithdrawalFee = fee(); future(); o += 1; // stake deposit fee, stake withdrawal fee, next, referral
   const solDepositAuthority = option();
   const solDepositFee = fee();
   o += 1; // sol referral fee
@@ -35,7 +38,7 @@ export function parseStakePool(address, data, program = STAKE_POOL_PROGRAM) {
     validatorList: key(b, 98), reserve: key(b, 130), mint: key(b, 162), managerFee: key(b, 194), tokenProgram: key(b, 226),
     totalLamports: u64(b, 258), supply: u64(b, 266), lastUpdateEpoch: u64(b, 274),
     epochFee: { denominator: u64(b, 330), numerator: u64(b, 338) },
-    solDepositAuthority, solDepositFee, solWithdrawAuthority, solWithdrawalFee,
+    solDepositAuthority, solDepositFee, solWithdrawAuthority, solWithdrawalFee, stakeWithdrawalFee,
     withdrawAuthority: PublicKey.findProgramAddressSync([address.toBuffer(), Buffer.from("withdraw")], program)[0],
   };
 }
@@ -51,6 +54,12 @@ export function depositQuote(pool, lamports) {
 /** Lamports paid out for `tokens` of lSOL (less the withdrawal fee, then at the pool's rate). */
 export function withdrawQuote(pool, tokens) {
   const after = tokens - cut(tokens, pool.solWithdrawalFee);
+  return pool.supply === 0n ? 0n : (after * pool.totalLamports) / pool.supply;
+}
+
+/** Lamports of stake split off for `tokens` of lSOL by WithdrawStake (the stake withdrawal fee, then the rate). */
+export function stakeWithdrawQuote(pool, tokens) {
+  const after = tokens - cut(tokens, pool.stakeWithdrawalFee);
   return pool.supply === 0n ? 0n : (after * pool.totalLamports) / pool.supply;
 }
 
@@ -80,6 +89,62 @@ export function withdrawSolIx(pool, user, source, tokens) {
   });
 }
 
+/** The pool's stake account with a validator (seed suffix 0, the one the crank uses). */
+export const validatorStake = (pool, vote) => PublicKey.findProgramAddressSync([vote.toBuffer(), pool.address.toBuffer()], pool.program)[0];
+
+/** WithdrawStake: burn `tokens` of lSOL from `source`, and split that much of `from` (the validator's stake)
+ * into `dest`, an uninitialized stake account, whose staker and withdrawer become `user`. */
+export function withdrawStakeIx(pool, user, source, from, dest, tokens) {
+  return new TransactionInstruction({
+    programId: pool.program, data: Buffer.concat([Buffer.from([WITHDRAW_STAKE]), le64(tokens)]),
+    keys: [meta(pool.address, true), meta(pool.validatorList, true), meta(pool.withdrawAuthority, false), meta(from, true),
+      meta(dest, true), meta(user, false), meta(user, false, true), meta(source, true), meta(pool.managerFee, true), meta(pool.mint, true),
+      meta(SYSVAR_CLOCK_PUBKEY, false), meta(pool.tokenProgram, false), meta(STAKE_PROGRAM, false)],
+  });
+}
+
+// ------------------------------------------------------------------ unstaking at full value
+//
+// When the reserve can't pay at once, lSOL still turns into SOL at the pool's rate: WithdrawStake splits the
+// lSOL's share of the validator's stake into a stake account of the user's own, which is deactivated in the
+// same transaction. At the end of the epoch it is plain SOL in that account, and `claimTx` moves it to the
+// wallet. Wallets show the stake account too, and can withdraw it themselves.
+
+/** One transaction: a fresh stake account (rent from the user), WithdrawStake into it, deactivate it. */
+export function delayedUnstakeTx(pool, user, vote, tokens, rent, priority = 0) {
+  const dest = Keypair.generate();
+  const tx = new Transaction().add(...budget(120_000, priority),
+    SystemProgram.createAccount({ fromPubkey: user, newAccountPubkey: dest.publicKey, lamports: rent, space: STAKE_ACCOUNT_SIZE, programId: STAKE_PROGRAM }),
+    withdrawStakeIx(pool, user, lsolAccount(pool, user), validatorStake(pool, vote), dest.publicKey, tokens),
+    ...StakeProgram.deactivate({ stakePubkey: dest.publicKey, authorizedPubkey: user }).instructions);
+  return { tx, signers: [dest], stake: dest.publicKey };
+}
+
+/** A stake account read from its bytes: who may withdraw it, its delegation, and its lamports. */
+export function parseStakeAccount(pubkey, lamports, data) {
+  const b = Buffer.from(data);
+  if (b.length < STAKE_ACCOUNT_SIZE) return null;
+  const state = b.readUInt32LE(0); // 1 initialized, 2 delegated
+  if (state !== 1 && state !== 2) return null;
+  const s = { pubkey, lamports: BigInt(lamports), state, withdrawer: key(b, 44), rent: u64(b, 4) };
+  if (state === 2) Object.assign(s, { voter: key(b, 124), stake: u64(b, 156), activationEpoch: u64(b, 164), deactivationEpoch: u64(b, 172) });
+  return s;
+}
+
+/** Where an unstake stands at `epoch`: still staked, cooling down until the epoch ends, or ready to claim. */
+export function unstakeStatus(s, epoch) {
+  if (s.state === 1) return "ready";
+  if (s.deactivationEpoch === 0xffffffffffffffffn) return "active";
+  return BigInt(epoch) > s.deactivationEpoch ? "ready" : "cooling";
+}
+
+/** Every lamport of a stake account that has cooled down, to the wallet (the account closes). */
+export function claimTx(user, stake, lamports, priority = 0) {
+  const tx = new Transaction().add(...budget(10_000, priority),
+    ...StakeProgram.withdraw({ stakePubkey: stake, authorizedPubkey: user, toPubkey: user, lamports: Number(lamports) }).instructions);
+  return { tx, signers: [] };
+}
+
 // ------------------------------------------------------------------ swaps through lSOL
 //
 // A launch pool trades a token against lSOL. Someone paying SOL never holds lSOL for longer than one
@@ -87,7 +152,7 @@ export function withdrawSolIx(pool, user, source, tokens) {
 // lSOL is swapped on the AMM; selling, the token is swapped for lSOL and the lSOL withdrawn as SOL from
 // the reserve. A sliver of lSOL (a rounding margin) may stay in the wallet, earning the staking yield.
 
-import { ComputeBudgetProgram, Transaction } from "@solana/web3.js";
+import { ComputeBudgetProgram, Keypair, StakeProgram, Transaction } from "@solana/web3.js";
 import * as amm from "./amm.js";
 
 const MARGIN = 1000n; // the swap spends lSOL minted less 0.1%: the rate can move at an epoch's turn
