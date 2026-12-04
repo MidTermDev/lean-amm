@@ -66,6 +66,15 @@ theorem mem_writeU64_outside (s : SvmState) (a x v : UInt64) (ha : a ≤ 0xFFFFF
   simp [n0, ne 1 (by decide), ne 2 (by decide), ne 3 (by decide), ne 4 (by decide), ne 5 (by decide),
     ne 6 (by decide), ne 7 (by decide)]
 
+/-- The same, for any `x` none of the 8 bytes from `a` is (counting modulo 2^64). -/
+theorem mem_writeU64_outside' (s : SvmState) (a x v : UInt64) (ne : ∀ k : UInt64, k.toNat < 8 → x ≠ a + k) :
+    (s.writeU64 a v).mem x = s.mem x := by
+  unfold SvmState.writeU64 SvmState.writeU32 SvmState.writeU16 SvmState.writeU8
+  simp only [UInt64.add_assoc, UInt64.reduceAdd]
+  have n0 : x ≠ a := by have := ne 0 (by decide); rwa [UInt64.add_zero] at this
+  simp [n0, ne 1 (by decide), ne 2 (by decide), ne 3 (by decide), ne 4 (by decide), ne 5 (by decide),
+    ne 6 (by decide), ne 7 (by decide)]
+
 theorem readU64_writeU64_disjoint (s : SvmState) (a b v : UInt64) (h : a + 8 ≤ b ∨ b + 8 ≤ a)
     (ha : a ≤ 0xFFFFFFFFFFFFFFF7) (hb : b ≤ 0xFFFFFFFFFFFFFFF7) : (s.writeU64 a v).readU64 b = s.readU64 b :=
   readU64_congr fun k hk => mem_writeU64_outside s a (b + k) v ha (by addr_omega)
