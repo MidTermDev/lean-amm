@@ -9,7 +9,8 @@ import Spec.Built.lean_amm_insns
 build/lean_amm.so starts by walking the accounts (a loop calling lean-svm's `nextCursor`, at 71), checks the
 instruction's length, dispatches on its first byte, checks the number of accounts and calls the instruction's
 function (a swap: at 1451), whose code it then returns. `amm_swap_refines`: given that the function at 1451 does
-what `LeanAmm.swap` does (`SwapRefines`), the build refines `LeanAmm.entrypoint` on every swap.
+what `LeanAmm.swap` does (`SwapRefines H`), the build refines `LeanAmm.entrypoint` on every swap whose memory
+satisfies `H`.
 -/
 
 set_option linter.unusedSimpArgs false
@@ -69,19 +70,27 @@ theorem entry_loop (o : Out) : ∀ (k : Nat) (reg : Nat → UInt64) (env : SvmSt
     · rw [r7]; simp [set_apply, e7]
     · rw [r10]; simp [set_apply, e10]
 
-/-- The swap function at 1451 does what `LeanAmm.swap` does: called with its four arguments in r1..r4 on a
-memory `e` that agrees from the input region up with the source's `s` (and is `s` otherwise, but for bytes),
-it returns the source's exit code, and leaves a memory agreeing with the source's from the input region up. -/
-def SwapRefines : Prop :=
-  ∀ (reg : Nat → UInt64) (f : Frame) (e s : SvmState) (o : Out),
+/-- The swap function at 1451 does what `LeanAmm.swap` does, for memories satisfying `H`: called with its four
+arguments in r1..r4 on a memory `e` that agrees from the input region up with the source's `s` (and is `s`
+otherwise, but for bytes), it returns the source's exit code, and leaves a memory agreeing with the source's from
+the input region up.
+
+`H` is needed: the token transfers' `sol_invoke_signed_c` hands the whole memory and an invocation of raw
+pointers to `s.cpiHandler`, and the build lays out its instruction, account infos and seeds in its own stack
+frames, at other addresses than the source's `stackAlloc` buffers. A handler that looks at those addresses, or
+at stack bytes, can answer the two differently. `H` is to say the handler sees only what a called program sees:
+the accounts (memory from `inputStart` up) and the contents the invocation points to. -/
+def SwapRefines (H : SvmState → Prop) : Prop :=
+  ∀ (reg : Nat → UInt64) (f : Frame) (e s : SvmState) (o : Out), H s →
     { s with mem := e.mem } = e → AgreeFrom inputStart e s → s.stackSp = 0x200001000 →
     Halts is ⟨reg, 1451, [f], e⟩ o →
     ∃ e', Returns is f [] ((LeanAmm.swap (reg 1) (reg 2) (reg 3) (reg 4)).runEntry s).1 e' o ∧
       AgreeFrom inputStart e' ((LeanAmm.swap (reg 1) (reg 2) (reg 3) (reg 4)).runEntry s).2
 
-theorem amm_swap_refines (hS : SwapRefines) : RefinesOn SwapIx Built.lean_amm LeanAmm.entrypoint := by
+theorem amm_swap_refines (H : SvmState → Prop) (hS : SwapRefines H) :
+    RefinesOn (fun env => SwapIx env ∧ H env) Built.lean_amm LeanAmm.entrypoint := by
   apply refinesOn_of_halts
-  intro env env' r0 hl hp h
+  intro env env' r0 hl ⟨hp, hH⟩ h
   have hsp := hl.2
   simp only [start, Built.lean_amm_entry] at h
   iterate 5 (rw [halts_iff] at h; simp [step, set_apply, Src.get, alu64, load] at h)
@@ -117,7 +126,7 @@ theorem amm_swap_refines (hS : SwapRefines) : RefinesOn SwapIx Built.lean_amm Le
       rw [halts_iff] at h; simp [step, set_apply] at h
       have hag : AgreeFrom inputStart ((env.writeU64 8589938680 (c + 8)).writeU64 8589938672 (c + 8 + env.readU64 c))
           env := ((AgreeFrom.refl _ env).write64_left _ (by decide)).write64_left _ (by decide)
-      obtain ⟨e', ⟨reg', e0, -, -, -, -, -, h⟩, hag'⟩ := hS _ _ _ env _ rfl hag hsp h
+      obtain ⟨e', ⟨reg', e0, -, -, -, -, -, h⟩, hag'⟩ := hS _ _ _ env _ hH rfl hag hsp h
       simp [set_apply, r7] at e0 h
       rw [halts_iff] at h; simp [step, e0] at h
       obtain ⟨rfl, rfl⟩ := h
