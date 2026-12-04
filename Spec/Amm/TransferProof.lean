@@ -33,11 +33,11 @@ theorem transfer_refines : TransferRefines := by
     ⟨reg 10 - 384, by simp, by rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by simp; omega))]; simp; omega⟩
   rw [← hloN] at hr2 hr10 hr10'
   rw [hlo, UInt64.add_sub_cancel] at hseed
-  obtain ⟨a0, hs0, hs0'⟩ := hacc 0 (by decide)
-  obtain ⟨a1, hs1, hs1'⟩ := hacc 1 (by decide)
-  obtain ⟨a2, hs2, hs2'⟩ := hacc 2 (by decide)
-  obtain ⟨a3, hs3, hs3'⟩ := hacc 3 (by decide)
-  simp only [UInt64.reduceMul, UInt64.add_zero] at a0 a1 a2 a3 hs0 hs0' hs1 hs1' hs2 hs2' hs3 hs3'
+  obtain ⟨a0, hs0, hs0', hl0⟩ := hacc 0 (by decide)
+  obtain ⟨a1, hs1, hs1', hl1⟩ := hacc 1 (by decide)
+  obtain ⟨a2, hs2, hs2', hl2⟩ := hacc 2 (by decide)
+  obtain ⟨a3, hs3, hs3', hl3⟩ := hacc 3 (by decide)
+  simp only [UInt64.reduceMul, UInt64.add_zero] at a0 a1 a2 a3 hs0 hs0' hs1 hs1' hs2 hs2' hs3 hs3' hl0 hl1 hl2 hl3
   have hin := inputStart.toNat_lt
   have rr : ∀ d : UInt64, d.toNat ≤ 24 → (env.writeU64 (lo + 32) (reg 1)).readU64 (reg 2 + d) = env.readU64 (reg 2 + d) :=
     fun d hd => Kit.readU64_writeU64_disjoint env (lo + 32) (reg 2 + d) (reg 1) (by addr_omega) (by addr_omega) (by addr_omega)
@@ -177,7 +177,7 @@ theorem transfer_refines : TransferRefines := by
           (sysInvokeSignedC (s.stackSp - 344) (s.stackSp - 344 + 104) 4 sig (if (sig == 0) = true then 0 else 1)
             (tcBuf { s with stackSp := s.stackSp - 344 } (s.stackSp - 344) (reg 1) src mint dst auth (reg 3)
               (reg 4).toUInt8)) fun rc => SolanaM.require (rc == 0) rc)) ∧
-        { env with mem := env'.mem } = env' := by
+        { env with mem := env'.mem } = env' ∧ ∀ x : UInt64, x.toNat + 384 < (reg 10).toNat → env'.mem x = env.mem x := by
     intro sl1 rg c0 c1 q1 q2 q3 q4 q5 h
     obtain ⟨rc, t1, t2, i1, i2, hagt, ht1, ht2⟩ := invoke_tcBuf (m1 := E) (m2 := { s with stackSp := s.stackSp - 344 })
       (b1 := lo + 40) (b2 := s.stackSp - 344) (sp1 := reg 5) (sl1 := sl1) (sp2 := sig)
@@ -186,6 +186,37 @@ theorem transfer_refines : TransferRefines := by
     simp only [UInt64.add_assoc, UInt64.reduceAdd] at i1
     rw [i2]; simp only [andThen_ok]
     rw [halts_iff] at h; simp [step, syscall, q1, q2, q3, q4, q5, i1] at h
+    have fr : ∀ x : UInt64, x.toNat + 384 < (reg 10).toNat → t1.mem x = env.mem x := by
+      intro x hx
+      rw [← hloN] at hx
+      have pres := (sysInvokeSignedC_preserves_non_writable _ _ _ _ _ _ _ _ i1).2 x
+      rw [pres ?_, frame1 x (by omega)]
+      have rE : ∀ a : UInt64, InInput a → E.readU64 (a + 80) = s.readU64 (a + 80) := fun a ha =>
+        Kit.readU64_congr fun k hk => by
+          have := UInt64.lt_iff_toNat_lt.mp hk; simp at this
+          exact hagE _ (by have := ha.1; have := ha.2; rw [UInt64.toNat_add, UInt64.toNat_add]; simp; omega)
+      have f80 : ∀ a : UInt64, InInput a → (lo + 40).toNat + 344 ≤ (a + 80).toNat ∧ (a + 80).toNat + 8 < 2 ^ 64 :=
+        fun a ha => by have := ha.1; have := ha.2; rw [hb1N, UInt64.toNat_add]; simp; omega
+      obtain ⟨⟨i0l, i0d, i0p, i0o⟩, ⟨i1l, i1d, i1p, i1o⟩, ⟨i2l, i2d, i2p, i2o⟩, ⟨i3l, i3d, i3p, i3o⟩⟩ :=
+        tcBuf_infos E (reg 1) src mint dst auth (reg 3) (reg 4).toUInt8 (by omega)
+          (f80 _ ⟨hs0, hs0'⟩).1 (f80 _ ⟨hs0, hs0'⟩).2 (f80 _ ⟨hs1, hs1'⟩).1 (f80 _ ⟨hs1, hs1'⟩).2
+          (f80 _ ⟨hs2, hs2'⟩).1 (f80 _ ⟨hs2, hs2'⟩).2 (f80 _ ⟨hs3, hs3'⟩).1 (f80 _ ⟨hs3, hs3'⟩).2
+      rw [rE _ ⟨hs0, hs0'⟩] at i0d; rw [rE _ ⟨hs1, hs1'⟩] at i1d; rw [rE _ ⟨hs2, hs2'⟩] at i2d
+      rw [rE _ ⟨hs3, hs3'⟩] at i3d
+      simp only [UInt64.add_assoc, UInt64.reduceAdd] at i0l i0d i0p i0o i1l i1d i1p i1o i2l i2d i2p i2o i3l i3d i3p i3o
+      have u4 : UInt64.toNat 4 = 4 := rfl
+      have ip : ∀ c : UInt64, c.toNat ≤ 400 → (lo + c).toNat = lo.toNat + c.toNat := fun c hc => by
+        rw [UInt64.toNat_add]; omega
+      simp only [decodeCpiInvocation, u4, decodeCpiInfos, cpiAddrWritable, List.any_cons, List.any_nil,
+        Bool.or_false, Bool.or_eq_false_iff, memReadU64_eq, UInt64.add_assoc, UInt64.reduceAdd]
+      refine ⟨accountWritable_below ⟨hs0, hs0'⟩ i0l i0o i0p (by rw [i0d]; exact hl0) (by omega)
+          (by simp only; rw [ip 144 (by decide)]; simp; omega) (by simp only; rw [ip 144 (by decide)]; simp; omega),
+        accountWritable_below ⟨hs1, hs1'⟩ i1l i1o i1p (by rw [i1d]; exact hl1) (by omega)
+          (by simp only; rw [ip 200 (by decide)]; simp; omega) (by simp only; rw [ip 200 (by decide)]; simp; omega),
+        accountWritable_below ⟨hs2, hs2'⟩ i2l i2o i2p (by rw [i2d]; exact hl2) (by omega)
+          (by simp only; rw [ip 256 (by decide)]; simp; omega) (by simp only; rw [ip 256 (by decide)]; simp; omega),
+        accountWritable_below ⟨hs3, hs3'⟩ i3l i3o i3p (by rw [i3d]; exact hl3) (by omega)
+          (by simp only; rw [ip 312 (by decide)]; simp; omega) (by simp only; rw [ip 312 (by decide)]; simp; omega)⟩
     have eta : { env with mem := t1.mem } = t1 := by
       rw [← ht1, ← hE]
       simp only [writeU64_logs, writeU64_stackSp, writeU64_slot, writeU64_epochStartTimestamp, writeU64_epoch,
@@ -193,9 +224,9 @@ theorem transfer_refines : TransferRefines := by
     by_cases hrc : rc = 0
     · subst hrc
       iterate 3 (rw [halts_iff] at h; simp [step, set_apply, Src.get, jumpTaken, alu64] at h)
-      exact ⟨t1, by simpa [code, set_apply] using exit_returns (by simp) h, by simpa [after] using hagt, eta⟩
+      exact ⟨t1, by simpa [code, set_apply] using exit_returns (by simp) h, by simpa [after] using hagt, eta, fr⟩
     · iterate 3 (rw [halts_iff] at h; simp [step, set_apply, Src.get, jumpTaken, alu64, hrc] at h)
-      exact ⟨t1, by simpa [code, set_apply, hrc] using exit_returns (by simp) h, by simpa [after, hrc] using hagt, eta⟩
+      exact ⟨t1, by simpa [code, set_apply, hrc] using exit_returns (by simp) h, by simpa [after, hrc] using hagt, eta, fr⟩
   by_cases hz : reg 5 = 0
   · iterate 7 (rw [halts_iff] at h; simp [step, set_apply, Src.get, jumpTaken, alu64, load, x47, x410, hz, hlo,
       UInt64.add_assoc, r8', r24] at h)

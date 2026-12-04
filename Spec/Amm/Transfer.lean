@@ -57,10 +57,10 @@ def SeedsOutside (mem : UInt64 → UInt8) (sig lo hi : UInt64) : Prop :=
     seedView m' sig 1 = seedView mem sig 1
 
 /-- The function at 523 does what the source's `cpiExecTC` does: called with the token program in r1, the four
-accounts' words at r2 (below the callee's frame), the amount in r3, the decimals in r4 and the signer seeds in r5,
+accounts' words at r2 (below the callee's frame; each account with at most 10 MiB of data), the amount in r3, the decimals in r4 and the signer seeds in r5,
 on a memory `env` agreeing from `inputStart` up with the source's `s` (whose `cpiExecTC` reads its four accounts at
 `accs` and its seeds at `sig`, with the same contents), it returns the source's code and leaves a memory agreeing
-with the source's from `inputStart` up. The seeds, when there are any, must not lie where either side writes its
+with the source's from `inputStart` up, and every byte below its frame as it was. The seeds, when there are any, must not lie where either side writes its
 frame (`SeedsOutside`): the build writes `[r10 − 384, r10)` (its frame and five spilled words below it), the source
 `[stackSp − 344, stackSp)`. -/
 def TransferRefines : Prop :=
@@ -68,7 +68,8 @@ def TransferRefines : Prop :=
     fs.length + 2 < 64 → CpiSeesContents s.cpiHandler → env.cpiHandler = s.cpiHandler →
     AgreeFrom inputStart env s →
     (∀ k : UInt64, k < 4 → env.readU64 (reg 2 + 8 * k) = s.readU64 (accs + 8 * k) ∧
-      inputStart.toNat ≤ (s.readU64 (accs + 8 * k)).toNat ∧ (s.readU64 (accs + 8 * k)).toNat + 2 ^ 24 < 2 ^ 64) →
+      inputStart.toNat ≤ (s.readU64 (accs + 8 * k)).toNat ∧ (s.readU64 (accs + 8 * k)).toNat + 2 ^ 24 < 2 ^ 64 ∧
+      (s.readU64 (s.readU64 (accs + 8 * k) + 80)).toNat ≤ 10485760) →
     (reg 2).toNat + 32 + 4096 ≤ (reg 10).toNat →
     inputStart.toNat ≤ (reg 1).toNat → (reg 1).toNat + 2 ^ 24 < 2 ^ 64 →
     (reg 5 = 0 ↔ sig = 0) →
@@ -79,6 +80,6 @@ def TransferRefines : Prop :=
     Halts is ⟨reg, 523, f :: fs, env⟩ o →
     ∃ env', Returns is f fs (code (Kit.cpiExecTC (reg 1) accs (reg 3) (reg 4).toUInt8 sig s)) env' o ∧
       AgreeFrom inputStart env' (after (Kit.cpiExecTC (reg 1) accs (reg 3) (reg 4).toUInt8 sig s)) ∧
-      { env with mem := env'.mem } = env'
+      { env with mem := env'.mem } = env' ∧ ∀ x : UInt64, x.toNat + 384 < (reg 10).toNat → env'.mem x = env.mem x
 
 end Spec.Amm

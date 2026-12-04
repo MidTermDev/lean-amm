@@ -285,6 +285,37 @@ theorem tcBuf_keys (m : SvmState) {b : UInt64} (tp src mint dst auth amt : UInt6
     simp only [UInt64.add_assoc, UInt64.reduceAdd] <;>
     simp (disch := frame_disch) only [readU64_writeU64_same, rd_w64_off, rd_w8_off]
 
+/-- Where the four account infos point, read back: the info of `acc` at `b + c` has its lamports at `acc + 72`,
+its owner at `acc + 40`, its data at `acc + 88` and the data length `acc` had. -/
+def InfoAt (M : SvmState) (m : SvmState) (p acc : UInt64) : Prop :=
+  M.readU64 (p + 8) = acc + 72 ∧ M.readU64 (p + 16) = m.readU64 (acc + 80) ∧ M.readU64 (p + 24) = acc + 88 ∧
+    M.readU64 (p + 32) = acc + 40
+
+theorem tcBuf_infos (m : SvmState) {b : UInt64} (tp src mint dst auth amt : UInt64) (dec : UInt8)
+    (hb : b.toNat + 4096 < 2 ^ 64)
+    (hs : b.toNat + 344 ≤ (src + 80).toNat) (hs' : (src + 80).toNat + 8 < 2 ^ 64)
+    (hm : b.toNat + 344 ≤ (mint + 80).toNat) (hm' : (mint + 80).toNat + 8 < 2 ^ 64)
+    (hd : b.toNat + 344 ≤ (dst + 80).toNat) (hd' : (dst + 80).toNat + 8 < 2 ^ 64)
+    (ha : b.toNat + 344 ≤ (auth + 80).toNat) (ha' : (auth + 80).toNat + 8 < 2 ^ 64) :
+    InfoAt (tcBuf m b tp src mint dst auth amt dec) m (b + 104) src ∧
+    InfoAt (tcBuf m b tp src mint dst auth amt dec) m (b + 160) mint ∧
+    InfoAt (tcBuf m b tp src mint dst auth amt dec) m (b + 216) dst ∧
+    InfoAt (tcBuf m b tp src mint dst auth amt dec) m (b + 272) auth := by
+  have hdr : ∀ (s : SvmState) (d : UInt64) (v0 v1 v2 v3 v4 : UInt64), 40 ≤ d.toNat → d.toNat < 4000 →
+      (((((s.writeU64 b v0).writeU64 (b + 8) v1).writeU64 (b + 16) v2).writeU64 (b + 24) v3).writeU64
+        (b + 32) v4).readU64 (b + d) = s.readU64 (b + d) := by
+    intro s d v0 v1 v2 v3 v4 h1 h2
+    rw [rd_w64_off hb (c := 32) (by decide) h2 (by simp; omega),
+      rd_w64_off hb (c := 24) (by decide) h2 (by simp; omega),
+      rd_w64_off hb (c := 16) (by decide) h2 (by simp; omega),
+      rd_w64_off hb (c := 8) (by decide) h2 (by simp; omega),
+      Kit.readU64_writeU64_disjoint _ _ _ _ (by region_omega) (by region_omega) (by region_omega)]
+  unfold InfoAt tcBuf writeInfo; dsimp only
+  simp only [UInt64.add_assoc, UInt64.reduceAdd]
+  refine ⟨⟨?_, ?_, ?_, ?_⟩, ⟨?_, ?_, ?_, ?_⟩, ⟨?_, ?_, ?_, ?_⟩, ⟨?_, ?_, ?_, ?_⟩⟩ <;>
+    rw [hdr _ _ _ _ _ _ _ (by decide) (by decide)] <;>
+    simp (disch := frame_disch) only [Kit.readU64_writeU64_same, rd_w64_off, rd_w8_off, rd_w64_above, rd_w8_above]
+
 end frame
 
 namespace Sh
@@ -414,5 +445,38 @@ theorem invoke_tcBuf {m1 m2 : SvmState} {b1 b2 tp src mint dst auth amt sp1 sl1 
   refine ⟨rc, t1, t2, e1, e2, hagt, ?_, ?_⟩
   · rw [← ht1, ← tcBuf_eta m1]
   · rw [← ht2, ← tcBuf_eta m2]
+
+theorem wrap_ge {x L : UInt64} {m : Nat} (hx : x.toNat < L.toNat) (hL : L.toNat + m ≤ 2 ^ 64) :
+    ¬ (x - L).toNat < m := by
+  rw [UInt64.toNat_sub]; omega
+
+/-- A called program writes back nothing below an account info whose fields point into an account of the input
+region with at most 10 MiB of data. -/
+theorem accountWritable_below {p : UInt64 → UInt8} {i : CpiAccountInfo} {acc x : UInt64} (hacc : InInput acc)
+    (hl : i.lamportsPtr = acc + 72) (ho : i.ownerPtr = acc + 40) (hdp : i.dataPtr = acc + 88)
+    (hdl : i.dataLen.toNat ≤ 10485760) (hx : x.toNat < inputStart.toNat) (hxi : x.toNat < i.infoPtr.toNat + 16)
+    (hi : i.infoPtr.toNat + 24 ≤ 2 ^ 64) :
+    cpiAccountWritable p i x = false := by
+  obtain ⟨h1, h2⟩ := hacc
+  have t : ∀ c : UInt64, c.toNat ≤ 88 → (acc + c).toNat = acc.toNat + c.toNat := fun c hc => by
+    rw [UInt64.toNat_add]; omega
+  have hi16 : (i.infoPtr + 16).toNat = i.infoPtr.toNat + 16 := by rw [UInt64.toNat_add]; simp; omega
+  unfold cpiAccountWritable
+  split
+  · rfl
+  · rw [hl, ho, hdp]
+    simp only [Bool.or_eq_false_iff, decide_eq_false_iff_not, UInt64.lt_iff_toNat_lt]
+    have q72 := t 72 (by decide); have q40 := t 40 (by decide); have q88 := t 88 (by decide)
+    have q80 : (acc + 72 + 8).toNat = acc.toNat + 80 := by rw [UInt64.toNat_add, q72]; simp; omega
+    simp only [UInt64.reduceToNat] at q72 q40 q88
+    refine ⟨⟨⟨⟨wrap_ge (by omega) (by simp; omega), wrap_ge (by omega) (by simp; omega)⟩,
+      wrap_ge (by omega) (by simp; omega)⟩, wrap_ge (by omega) (by simp; omega)⟩, ?_⟩
+    apply wrap_ge (by omega)
+    split
+    · split
+      · rename_i h3 h4
+        have := UInt64.le_iff_toNat_le.mp h4; rw [UInt64.toNat_add] at this; simp at this; omega
+      · rw [UInt64.toNat_add]; simp; omega
+    · omega
 
 end Spec.Amm
