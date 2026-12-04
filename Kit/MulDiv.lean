@@ -667,5 +667,65 @@ theorem mulDiv64Ceil_ok_spec (a b denom q : UInt64) (s s' : SvmState)
             exact ⟨hdPos, by rw [hq', hceil_pos hrp], by rw [hs']; exact hsp1, fun x hx => by rw [hs']; exact hmem1 x hx⟩
   · rw [ite_eq_right_of_eq_false _ _ (eq_false hd)] at h; dsimp only [SolanaM.fail] at h; cases h
 
+/-- `mulDiv128Slow` on its own: when it succeeds it has stored `⌊a·b/denom⌋` at `outPtr` and changed nothing
+else. -/
+theorem mulDiv128Slow_ok (a b denom outPtr : UInt64) (u : Unit) (s s' : SvmState) (hd : denom ≠ 0)
+    (h : mulDiv128Slow a b denom outPtr s = .ok u s') :
+    ∃ v : UInt64, s' = s.writeU64 outPtr v ∧ v.toNat = a.toNat * b.toNat / denom.toNat := by
+  have hdPos : 0 < denom.toNat := by
+    have : denom.toNat ≠ 0 := fun hz => hd (UInt64.toNat_inj.mp hz)
+    omega
+  unfold mulDiv128Slow rawStoreU64 at h
+  simp only [Bind.bind, SolanaM.require] at h
+  have hsplit := mul128_split_exact a b
+  dsimp only at hsplit
+  let mask32 : UInt64 := 0xFFFFFFFF
+  let hi : UInt64 := (a >>> 32) * (b >>> 32) + (((a &&& mask32) * (b >>> 32)) >>> 32) +
+    (((a >>> 32) * (b &&& mask32)) >>> 32) + ((((((a &&& mask32) * (b &&& mask32)) >>> 32) +
+      (((a &&& mask32) * (b >>> 32)) &&& mask32) + (((a >>> 32) * (b &&& mask32)) &&& mask32))) >>> 32)
+  let lo : UInt64 := (((a &&& mask32) * (b &&& mask32)) &&& mask32) |||
+    (((((a &&& mask32) * (b &&& mask32)) >>> 32) + (((a &&& mask32) * (b >>> 32)) &&& mask32) +
+      (((a >>> 32) * (b &&& mask32)) &&& mask32)) <<< 32)
+  change hi.toNat * 18446744073709551616 + lo.toNat = a.toNat * b.toNat at hsplit
+  by_cases hhi0 : (hi == 0) = true
+  · have hhi0' := hhi0
+    dsimp only [hi, mask32] at hhi0'
+    rw [ite_eq_left_of_eq_true _ _ (eq_true hhi0')] at h
+    cases h
+    have hhiZero : hi.toNat = 0 := congrArg UInt64.toNat (beq_iff_eq.mp hhi0)
+    rw [hhiZero] at hsplit; simp only [Nat.zero_mul, Nat.zero_add] at hsplit
+    refine ⟨_, rfl, ?_⟩
+    rw [UInt64.toNat_div]
+    exact congrArg (· / denom.toNat) hsplit
+  · have hhi0' := hhi0
+    dsimp only [hi, mask32] at hhi0'
+    rw [ite_eq_right_of_eq_false _ _ (eq_false hhi0')] at h
+    simp only [decide_eq_true_eq] at h
+    by_cases hlt : hi < denom
+    · have hlt' := hlt
+      dsimp only [hi, mask32] at hlt'
+      rw [ite_eq_left_of_eq_true _ _ (eq_true hlt')] at h
+      unfold SolanaM.bind at h
+      dsimp only [SolanaM.pure] at h
+      cases h
+      have hhiLt : hi.toNat < denom.toNat := UInt64.lt_iff_toNat_lt.mp hlt
+      have hqLt : (hi.toNat * 2 ^ 64 + lo.toNat) / denom.toNat < 2 ^ 64 := by
+        apply Nat.div_lt_of_lt_mul
+        have hloLt : lo.toNat < 2 ^ 64 := lo.toNat_lt
+        have hmul : (hi.toNat + 1) * 2 ^ 64 ≤ denom.toNat * 2 ^ 64 := Nat.mul_le_mul_right (2 ^ 64) hhiLt
+        rw [Nat.add_mul, Nat.one_mul, Nat.mul_comm denom.toNat (2 ^ 64)] at hmul
+        omega
+      have hdiv := div128Loop_exact 64 hi lo 0 denom 64 rfl (by omega) hdPos hhiLt (by simpa using hqLt)
+      refine ⟨_, rfl, ?_⟩
+      change (div128Loop hi lo 0 denom 64).toNat = _
+      rw [hdiv]
+      change 0 * 2 ^ 64 + (hi.toNat * 2 ^ 64 + lo.toNat / 2 ^ (64 - 64)) / denom.toNat = _
+      simp only [Nat.zero_mul, Nat.zero_add, Nat.sub_self, Nat.pow_zero, Nat.div_one]
+      exact congrArg (· / denom.toNat) hsplit
+    · have hlt' := hlt
+      dsimp only [hi, mask32] at hlt'
+      rw [ite_eq_right_of_eq_false _ _ (eq_false hlt')] at h
+      unfold SolanaM.bind at h
+      dsimp only [SolanaM.fail] at h; cases h
 
 end Kit.MD
