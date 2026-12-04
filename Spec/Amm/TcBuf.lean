@@ -369,4 +369,50 @@ theorem view_tcBuf {m1 m2 : SvmState} {b1 b2 tp src mint dst auth amt sp1 sl1 sp
     n0, n1, n2, n3, n4, n5, n6, n7, n8, n9, UInt64.add_zero, memReadU64_eq]
   simp (disch := decide) only [hS.mem', hS.read64]
 
+set_option maxRecDepth 20000 in
+theorem tcBuf_eta (m : SvmState) (b tp src mint dst auth amt : UInt64) (dec : UInt8) :
+    { m with mem := (tcBuf m b tp src mint dst auth amt dec).mem } = tcBuf m b tp src mint dst auth amt dec := rfl
+
+set_option maxRecDepth 20000 in
+theorem tcBuf_cpiHandler (m : SvmState) (b tp src mint dst auth amt : UInt64) (dec : UInt8) :
+    (tcBuf m b tp src mint dst auth amt dec).cpiHandler = m.cpiHandler := rfl
+
+/-- The invocations of two `tcBuf` frames over memories agreeing from `inputStart` up: the same code, and
+memories still agreeing from `inputStart` up. -/
+theorem invoke_tcBuf {m1 m2 : SvmState} {b1 b2 tp src mint dst auth amt sp1 sl1 sp2 sl2 : UInt64} {dec : UInt8}
+    (hH : CpiSeesContents m1.cpiHandler) (hh : m1.cpiHandler = m2.cpiHandler)
+    (hb1 : b1.toNat + 344 ≤ inputStart.toNat) (hb2 : b2.toNat + 344 ≤ inputStart.toNat)
+    (hb1' : 1 ≤ b1.toNat) (hb2' : 1 ≤ b2.toNat)
+    (hag : ∀ a : UInt64, inputStart.toNat ≤ a.toNat → m1.mem a = m2.mem a)
+    (ht : InInput tp) (hs : InInput src) (hm : InInput mint) (hd : InInput dst) (ha : InInput auth)
+    (hseed : seedView (tcBuf m1 b1 tp src mint dst auth amt dec).mem sp1 sl1 =
+      seedView (tcBuf m2 b2 tp src mint dst auth amt dec).mem sp2 sl2) :
+    ∃ rc t1 t2, sysInvokeSignedC b1 (b1 + 104) 4 sp1 sl1 (tcBuf m1 b1 tp src mint dst auth amt dec) = .ok rc t1 ∧
+      sysInvokeSignedC b2 (b2 + 104) 4 sp2 sl2 (tcBuf m2 b2 tp src mint dst auth amt dec) = .ok rc t2 ∧
+      AgreeFrom inputStart t1 t2 ∧ { m1 with mem := t1.mem } = t1 ∧ { m2 with mem := t2.mem } = t2 := by
+  have hin := inputStart.toNat_lt
+  have pre : ∀ b : UInt64, 1 ≤ b.toNat → b.toNat + 344 ≤ inputStart.toNat →
+      (b == 0 || ((4 : UInt64) != 0 && b + 104 == 0) || (4 : UInt64) > 255) = false := by
+    intro b h1 h2
+    have n0 : b ≠ 0 := fun e => by subst e; simp at h1
+    have n1 : b + 104 ≠ 0 := fun e => by
+      have := congrArg UInt64.toNat e; rw [UInt64.toNat_add] at this; simp at this; omega
+    simp [n0, n1]
+  have stk : ∀ (M : SvmState) (b : UInt64) (sp sl : UInt64), b.toNat + 344 ≤ inputStart.toNat →
+      ∀ i ∈ (decodeCpiInvocation M.mem b (b + 104) 4 sp sl).infos, i.infoPtr.toNat + 24 ≤ inputStart.toNat := by
+    intro M b sp sl hb i hi
+    have u4 : UInt64.toNat 4 = 4 := rfl
+    simp only [decodeCpiInvocation, u4, decodeCpiInfos, List.mem_cons, List.not_mem_nil, or_false] at hi
+    rcases hi with rfl | rfl | rfl | rfl <;> simp only [UInt64.add_assoc, UInt64.reduceAdd, UInt64.toNat_add] <;>
+      simp <;> omega
+  obtain ⟨rc, t1, t2, e1, e2, hagt, ht1, ht2⟩ := invoke_agree (s1 := tcBuf m1 b1 tp src mint dst auth amt dec)
+    (s2 := tcBuf m2 b2 tp src mint dst auth amt dec) (by rw [tcBuf_cpiHandler]; exact hH)
+    (by rw [tcBuf_cpiHandler, tcBuf_cpiHandler]; exact hh)
+    (tcBuf_sh (tp := tp) (amt := amt) (dec := dec) hb1 hb2 hag hs hm hd ha).2
+    (by rw [pre b1 hb1' hb1, pre b2 hb2' hb2])
+    (view_tcBuf hb1 hb2 hag ht hs hm hd ha hseed) (stk _ _ _ _ hb1) (stk _ _ _ _ hb2)
+  refine ⟨rc, t1, t2, e1, e2, hagt, ?_, ?_⟩
+  · rw [← ht1, ← tcBuf_eta m1]
+  · rw [← ht2, ← tcBuf_eta m2]
+
 end Spec.Amm
