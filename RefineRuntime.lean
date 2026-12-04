@@ -219,6 +219,11 @@ def handler (accounts : Array Entry) (programId : ByteArray) (mem : UInt64 → U
           if state != 1 then return ((10 : UInt64) <<< 32, mem)
         if field s 0 != mintKey || (t.map fun i => field i 0 != mintKey).getD false then
           return (3, mem)
+        -- (a mint without an authority can mint no more, FixedSupply (5): Token-2022 takes it to have one only if
+        -- the option tag is exactly [1, 0, 0, 0], the token program if its first byte is 1)
+        let hasAuthority := if program == token2022 then readBytes mem mi.dataPtr 4 == ⟨#[1, 0, 0, 0]⟩ else mem mi.dataPtr == 1
+        if op == 7 && !hasAuthority then
+          return (5, mem)
         if (if op == 7 then readBytes mem (mi.dataPtr + 4) 32 else field s 32) != authKey then
           return (4, mem)
       | _, _, _ => return (tokenRefused, mem)

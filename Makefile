@@ -4,6 +4,7 @@
 # make refine IMAGE=<leanClient>/build/image   the compiled program against its Lean source, on every input
 #               the tests give it and on mutations of them: same exit, same bytes left (scripts/refine.sh). The
 #               source runs under Agave's runtime rules (RefineRuntime.lean); REFINE=refine for lean-svm's alone
+# make refine-ex IMAGE=…   the same for lean-svm's nine example programs, on the inputs its own tests give them
 # make web      the market page's bundle, web/app.js
 # make onchain PROGRAM=<address> [URL=…]   is that program this build, the one the proofs are about?
 # make verify-image   the image solana-verify builds it in (verify/Dockerfile)
@@ -40,4 +41,18 @@ verify-image:
 web:
 	cd web && npm ci && npm run build
 
-.PHONY: test proofs refine onchain verify-image web
+EXAMPLES = Noop:noop Counter:counter Vault:vault HashCheck:hashcheck Amm:amm Lending:lending DutchAuction:dutch_auction \
+	BondingCurve:bonding_curve CompilerRegression:compiler_regression
+refine-ex:
+	$(LAKE) build Examples refine-ex
+	rm -rf build/lsvm && mkdir -p build/lsvm/build build/lsvm/cases
+	for p in $(EXAMPLES); do $(LAKE) exe lean-svm build Examples.$${p%%:*} Examples.$${p%%:*}.entrypoint \
+		-o build/lsvm/build/$${p##*:}.so > /dev/null; done
+	cp -r .lake/packages/lean-svm/svm-runner build/lsvm/ && (cd build/lsvm && patch -s -p1 < ../../scripts/svm-runner-capture.patch)
+	cd build/lsvm/svm-runner && cargo build --release -q
+	CAPTURE_DIR=$(CURDIR)/build/lsvm/cases build/lsvm/svm-runner/target/release/svm-runner > /dev/null 2>&1 || true
+	node scripts/refine-mutate.mjs build/lsvm/cases build/lsvm/mutated 40 7
+	scripts/refine-ex.sh build/lsvm/cases $(IMAGE)
+	scripts/refine-ex.sh build/lsvm/mutated $(IMAGE)
+
+.PHONY: test proofs refine refine-ex onchain verify-image web

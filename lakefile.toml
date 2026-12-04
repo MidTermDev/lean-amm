@@ -21,3 +21,7 @@ name = "RefineRuntime"
 [[lean_exe]]
 name = "refine2"
 root = "Refine2"
+
+[[lean_exe]]
+name = "refine-ex"
+root = "RefineEx"

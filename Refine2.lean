@@ -16,7 +16,9 @@ def main (args : List String) : IO UInt32 := do
   let size := before.size.toUInt64
   let (accounts, programId) := RefineRuntime.parse before
   let s : SvmState := { mem := fun a => if a >= base && a - base < size then before.get! (a - base).toNat else 0,
-                        cpiHandler := RefineRuntime.handler accounts programId }
+                        cpiHandler := RefineRuntime.handler accounts programId,
+                        -- (the clock leanClient's side runs at: build/image's)
+                        slot := 1000000000 }
   let (code, after) := SolanaM.runEntry (LeanAmm.entrypoint base) s
   -- What the runtime takes back of each account: owner, lamports, data length and data. The rest of the region
   -- (keys, flags, padding, the instruction) is not taken back; and each read here walks every write the
