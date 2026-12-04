@@ -14,7 +14,7 @@ work=$(mktemp -d)
 one() {
   f=$1; n=$(basename "$f" .fix)
   c=$("$image" "$here/build/lean_amm.so" "$f" "$work/$n.in" "$work/$n.out")
-  s=$("$refine" "$work/$n.in" "$work/$n.src")
+  s=$("$refine" "$work/$n.in" "$work/$n.src" "$work/$n.out")
   status=$(echo "$c" | awk '{print $2}'); r0=$(echo "$c" | awk '{print $4}'); code=$(echo "$s" | awk '{print $2}')
   # the model's status 0 is a program that finished (r0 0), 9 one that failed with r0 as its code
   want=$([ "$status" = 0 ] && echo 0 || ([ "$status" = 9 ] && echo "$r0" || echo "status$status"))
