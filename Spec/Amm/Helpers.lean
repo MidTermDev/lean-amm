@@ -20,7 +20,7 @@ set_option hygiene false in
 macro "callee_sym" n:num : tactic => `(tactic| repeat' (first
   | (replace h := exit_returns ?hx h; case hx => simp)
   | split at h
-  | (rw [halts_step $n] at h; rotate_left; simp; simp [step, set_apply, Src.get, alu64, load, jumpTaken, *] at h)))
+  | (rw [halts_step $n] at h; rotate_left; simp; simp [step, set_apply, Src.get, alu64, mov32_ones, load, jumpTaken, *] at h)))
 
 /-- Two public keys equal, word by word, as lean-svm's `pubkeyEq` compares them. -/
 def keyEq (s : SvmState) (p q : UInt64) : Bool :=
