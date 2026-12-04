@@ -493,4 +493,132 @@ theorem depositTail_ok {s S s' : SvmState} {l : Liquidity} {progA0 progB0 : Acco
       ← hs4, mem_writeU64_outside _ _ _ _ (by fr_omega) o7]
     exact G3 x ⟨hx, o5, o3, o6, o4, o2, o1⟩
 
+theorem extensionsHarmless_ok : ∀ (n : Nat) (fuel data off stop : UInt64) (s s' : SvmState) (r : Bool),
+    fuel.toNat = n → extensionsHarmless data off stop fuel s = .ok r s' → s' = s := by
+  intro n
+  induction n with
+  | zero =>
+    intro fuel data off stop s s' r hf h
+    have : fuel = 0 := UInt64.toNat_inj.mp (by simpa using hf)
+    subst this
+    rw [extensionsHarmless] at h
+    simp only [dite_true] at h
+    exact (pure_ok h).2
+  | succ n ih =>
+    intro fuel data off stop s s' r hf h
+    rw [extensionsHarmless] at h
+    have hne : fuel ≠ 0 := fun e => by subst e; simp at hf
+    simp only [hne, dite_false] at h
+    split at h
+    · exact (pure_ok h).2
+    · have h := load16_ok h
+      split at h
+      · exact (pure_ok h).2
+      · split at h
+        · exact (pure_ok h).2
+        · have h := load16_ok h
+          exact ih (fuel - 1) data _ stop s s' r (by
+            rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by simp; omega))]; simp; omega) h
+
+theorem checkMint_ok {mint tp : AccountView} {s s' : SvmState} {d : UInt8} (h : checkMint mint tp s = .ok d s') :
+    s' = s := by
+  unfold checkMint AccountView.ownerPtr AccountView.keyPtr AccountView.dataLen AccountView.readDataU8
+    AccountView.dataPtr at h
+  obtain ⟨_, s1, h1, h2⟩ := bind_ok h
+  rw [pubkeyEq_eq] at h1; simp only [SvmStep.ok.injEq] at h1; obtain ⟨-, hs⟩ := h1; rw [← hs] at h2
+  obtain ⟨_, s1, h1, h3⟩ := bind_ok h2; obtain ⟨-, hs⟩ := require_ok h1; rw [hs] at h3
+  have h4 := load64_ok h3
+  obtain ⟨_, s1, h1, h5⟩ := bind_ok h4; obtain ⟨-, hs⟩ := require_ok h1; rw [hs] at h5
+  have h6 := load8_ok h5
+  obtain ⟨_, s1, h1, h7⟩ := bind_ok h6; obtain ⟨-, hs⟩ := require_ok h1; rw [hs] at h7
+  dsimp only at h7
+  split at h7
+  · obtain ⟨_, s1, h1, h8⟩ := bind_ok h7; obtain ⟨-, hs⟩ := require_ok h1; rw [hs] at h8
+    have h9 := load8_ok h8
+    obtain ⟨_, s1, h1, h10⟩ := bind_ok h9; obtain ⟨-, hs⟩ := require_ok h1; rw [hs] at h10
+    obtain ⟨_, s1, h1, h11⟩ := bind_ok h10; rw [extensionsHarmless_ok _ _ _ _ _ _ _ _ rfl h1] at h11
+    obtain ⟨_, s1, h1, h12⟩ := bind_ok h11; obtain ⟨-, hs⟩ := require_ok h1; rw [hs] at h12
+    simp only [rawLoadU8_apply, SvmStep.ok.injEq] at h12; exact h12.2.symm
+  · simp only [rawLoadU8_apply, SvmStep.ok.injEq] at h7; exact h7.2.symm
+
+/-- What a successful deposit did, from the state `s` it began in: the first deposit into an empty pool takes the
+maxima, sets the counts to them, and mints `firstShares` less the 1,000 locked; any later one takes `depositStep`'s
+amounts (at most the maxima, the shares' worth rounded up), mints its shares, and leaves each share's worth in
+either token no lower. Both: the transfers, the mint and the counts as `TailDone` says. -/
+def DepositDone (s s' : SvmState) (l : Liquidity) (ixPtr : UInt64) : Prop :=
+  let maxA := s.readU64 (ixPtr + 1)
+  let maxB := s.readU64 (ixPtr + 9)
+  let minShares := s.readU64 (ixPtr + 17)
+  let resA := s.readU64 (AccountView.dataPtr l.pool + offResA)
+  let resB := s.readU64 (AccountView.dataPtr l.pool + offResB)
+  let supply := s.readU64 (AccountView.dataPtr l.pool + offShares)
+  let bump := s.readU8 (AccountView.dataPtr l.pool + offBump)
+  (supply = 0 ∧ locked < firstShares maxA maxB ∧ minShares ≤ firstShares maxA maxB - locked ∧
+    TailDone s s' l maxA maxB (firstShares maxA maxB - locked) maxA maxB (firstShares maxA maxB) bump) ∨
+  (supply ≠ 0 ∧ ∃ shares payA payB newA newB newSupply : UInt64,
+    shares.toNat = Math.sharesFor maxA.toNat maxB.toNat resA.toNat resB.toNat supply.toNat ∧
+    payA.toNat = Math.cost shares.toNat resA.toNat supply.toNat ∧
+    payB.toNat = Math.cost shares.toNat resB.toNat supply.toNat ∧
+    payA.toNat ≤ maxA.toNat ∧ payB.toNat ≤ maxB.toNat ∧ minShares.toNat ≤ shares.toNat ∧
+    newA.toNat = resA.toNat + payA.toNat ∧ newB.toNat = resB.toNat + payB.toNat ∧
+    newSupply.toNat = supply.toNat + shares.toNat ∧
+    newA.toNat * supply.toNat ≥ resA.toNat * newSupply.toNat ∧
+    newB.toNat * supply.toNat ≥ resB.toNat * newSupply.toNat ∧
+    TailDone s s' l payA payB shares newA newB newSupply bump)
+
+theorem deposit_ok {a0 : AccountView} {progId ixPtr ixLen : UInt64} {s s' : SvmState} {u : Unit}
+    (hT1 : TransferCheckedSpec s.cpiHandler tokenProgramKey) (hT2 : TransferCheckedSpec s.cpiHandler token2022Key)
+    (hM : MintToSpec s.cpiHandler tokenProgramKey)
+    (h : deposit a0 progId ixPtr ixLen s = .ok u s') :
+    ∃ (l : Liquidity) (progA0 progB0 : AccountView), l.user = a0 ∧ s.readU8 (a0 + 1) ≠ 0 ∧
+      key s (l.pool + 40) = key s progId ∧
+      key s (l.pool + 88 + offVaultA) = key s (l.vaultA + 8) ∧ key s (l.pool + 88 + offVaultB) = key s (l.vaultB + 8) ∧
+      key s (l.pool + 88 + offLpMint) = key s (l.lpMint + 8) ∧ key s (l.pool + 88 + offAuth) = key s (l.auth + 8) ∧
+      (LiqLayout s l progA0 progB0 → DepositDone s s' l ixPtr) := by
+  unfold deposit at h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨-, hs⟩ := require_ok h1; rw [hs] at h
+  obtain ⟨l, s1, h1, h⟩ := bind_ok h
+  obtain ⟨hs, hu, hsig, hown, htok, rAuth, rMA, rMB, rVA, rVB, rLp, hkA, hkB, progA0, progB0, hpa, hpb⟩ :=
+    liquidityAccounts_ok h1
+  rw [hs] at h
+  refine ⟨l, progA0, progB0, hu, hu ▸ hsig, hown, rVA, rVB, rLp, rAuth, fun hl => ?_⟩
+  have h := load64_ok h
+  have h := load64_ok h
+  have h := load64_ok h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨-, hs⟩ := require_ok h1; rw [hs] at h
+  have h := load64_ok h
+  have h := load64_ok h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨-, hs⟩ := require_ok h1; rw [hs] at h
+  have h := load64_ok h
+  have h := load64_ok h
+  have h := load64_ok h
+  have h := load8_ok h
+  have h := load8_ok h
+  have h := load8_ok h
+  unfold DepositDone
+  dsimp only
+  have hsp32 : 32 ≤ s.stackSp.toNat := by have := hl.1; omega
+  split at h
+  · -- the first deposit
+    rename_i hz
+    obtain ⟨_, s1, h1, h⟩ := bind_ok h; have hs := checkMint_ok h1; rw [hs] at h
+    obtain ⟨_, s1, h1, h⟩ := bind_ok h; have hs := checkMint_ok h1; rw [hs] at h
+    obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨-, hs⟩ := require_ok h1; rw [hs] at h
+    dsimp only at h
+    obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hlk, hs⟩ := require_ok h1; rw [hs] at h
+    obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hmin, hs⟩ := require_ok h1; rw [hs] at h
+    left
+    refine ⟨by simpa using hz, by simpa using hlk, by simpa using hmin, ?_⟩
+    exact depositTail_ok (S := s) hT1 hT2 hM hl htok hkA hkB hpa hpb rfl (by omega) (Nat.le_refl _) (fun _ _ => rfl) h
+  · -- any later one
+    rename_i hz
+    obtain ⟨⟨shares, payA, payB, nA, nB, nS⟩, s1, hds, h⟩ := bind_ok h
+    dsimp only at h
+    obtain ⟨F1h, F1lo, F1hi, F1⟩ := depositStep_frame hsp32 hds
+    obtain ⟨e1, e2, e3, e4, e5, e6, e7, e8, e9, e10, e11⟩ :=
+      AmmProofs.depositStep_ok _ _ _ _ _ _ s s1 shares payA payB nA nB nS hsp32 hds
+    right
+    exact ⟨by simpa using hz, shares, payA, payB, nA, nB, nS, e1, e2, e3, e4, e5, e6, e7, e8, e9, e10, e11,
+      depositTail_ok hT1 hT2 hM hl htok hkA hkB hpa hpb F1h F1lo F1hi F1 h⟩
+
 end AmmProofs
