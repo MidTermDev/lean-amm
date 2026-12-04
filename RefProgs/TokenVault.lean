@@ -170,7 +170,7 @@ theorem deposit_ok {state user userTok mint vaultTok tokProg vaultAuth : Account
   unfold deposit at h
   obtain ⟨_, s1, h1, h2⟩ := bind_ok h; obtain ⟨hsu, hs⟩ := requireSigner_ok h1; rw [hs] at h2
   obtain ⟨_, s1, h1, h3⟩ := bind_ok h2; obtain ⟨hown, hs⟩ := checkState_ok h1; rw [hs] at h3
-  exact ⟨hsu, hown, transferTokens_ok (by omega) htp hut hm hvt hu hT hap ⟨hm1, hm2⟩ h3⟩
+  exact ⟨hsu, hown, (transferTokens_ok (by omega) htp hut hm hvt hu hT hap ⟨hm1, hm2⟩ h3).1⟩
 
 theorem withdraw_ok {state user userTok mint vaultTok tokProg vaultAuth : AccountView} {progId : Ptr}
     {amt : UInt64} {dec : UInt8} {s s' : SvmState} {u : Unit}
@@ -184,7 +184,7 @@ theorem withdraw_ok {state user userTok mint vaultTok tokProg vaultAuth : Accoun
   obtain ⟨_, s1, h1, h3⟩ := bind_ok h2; obtain ⟨hown, hs⟩ := checkState_ok h1; rw [hs] at h3
   obtain ⟨_, s1, h1, h4⟩ := bind_ok h3; obtain ⟨hkey, hs⟩ := requireKey_ok h1; rw [hs] at h4
   have h5 := load8_ok h4
-  obtain ⟨hmv, hpda⟩ := transferTokensSigned_ok (by omega) htp hvt hm hut hva hks hT
+  obtain ⟨hmv, hpda, -⟩ := transferTokensSigned_ok (by omega) htp hvt hm hut hva hks hT
     (by unfold Apart at hap ⊢; exact ⟨hap.1.symm, hap.2.2, hap.2.1⟩) ⟨hm2, hm1⟩ h5
   exact ⟨hsu, hkey, hown, hmv, hpda⟩
 

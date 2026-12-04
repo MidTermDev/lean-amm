@@ -76,7 +76,7 @@ theorem bytesAt_congr {m m' : Mem} {a : UInt64} {n : Nat} (h : ∀ i < n, m' (a 
   congr 2
   exact List.map_congr_left fun i hi => h i (List.mem_range.mp hi)
 
-private theorem frame_bytes {s t : SvmState} {b sp a : UInt64} {n : Nat}
+theorem frame_bytes {s t : SvmState} {b sp a : UInt64} {n : Nat}
     (frame : ∀ x : UInt64, x.toNat < b.toNat ∨ sp.toNat ≤ x.toNat → t.mem x = s.mem x)
     (ha : sp.toNat ≤ a.toNat ∧ a.toNat + n < 2 ^ 64) : bytesAt t.mem a n = bytesAt s.mem a n :=
   bytesAt_congr fun i hi => frame _ (by
@@ -88,7 +88,7 @@ theorem AboveStack.add {sp a : UInt64} (ha : AboveStack sp a) (c : UInt64) (hc :
     sp.toNat ≤ (a + c).toNat ∧ (a + c).toNat + 2 ^ 23 < 2 ^ 64 := by
   obtain ⟨h1, h2⟩ := ha; rw [UInt64.toNat_add]; omega
 
-private theorem frame_word {s t : SvmState} {b sp a : UInt64}
+theorem frame_word {s t : SvmState} {b sp a : UInt64}
     (frame : ∀ x : UInt64, x.toNat < b.toNat ∨ sp.toNat ≤ x.toNat → t.mem x = s.mem x)
     (ha : sp.toNat ≤ a.toNat ∧ a.toNat + 8 < 2 ^ 64) : t.readU64 a = s.readU64 a :=
   readU64_congr fun k hk => frame _ (by
@@ -227,7 +227,7 @@ theorem cpiExecTC_ok {tp source mint dest auth : AccountView} {accs amt sig : UI
     (a0 : s.readU64 (accs + 0) = source) (a1 : s.readU64 (accs + 8) = mint) (a2 : s.readU64 (accs + 16) = dest)
     (a3 : s.readU64 (accs + 24) = auth)
     (h : cpiExecTC tp accs amt dec sig s = .ok u s') :
-    ∃ t : SvmState, t.cpiHandler = s.cpiHandler ∧
+    ∃ t : SvmState, t.cpiHandler = s.cpiHandler ∧ t.stackSp = s.stackSp - 344 ∧
       (∀ x : UInt64, x.toNat < (s.stackSp - 344).toNat ∨ s.stackSp.toNat ≤ x.toNat → t.mem x = s.mem x) ∧
       t.readU64 (s.stackSp - 344 + 0) = tp + 8 ∧ t.readU64 (s.stackSp - 344 + 8) = s.stackSp - 344 + 40 ∧
       t.readU64 (s.stackSp - 344 + 16) = 4 ∧ t.readU64 (s.stackSp - 344 + 24) = s.stackSp - 344 + 328 ∧
@@ -295,13 +295,39 @@ theorem cpiExecTC_ok {tp source mint dest auth : AccountView} {accs amt sig : UI
   subst hrc
   simp [require_apply] at h
   subst h
-  refine ⟨_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, heq⟩
+  refine ⟨_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, heq⟩
   · simp only [cpiHandler_writeU64, cpiHandler_writeU8]
+  · simp only [stackSp_writeU64, stackSp_writeU8]
   · intro x hx
     rw [hbN.symm] at hx
     simp (disch := frame_disch) only [m_w64_out, m_w8_out]
   all_goals simp (disch := frame_disch) only [readU64_writeU64_same, rd_w64_off, rd_w8_off, m_w64_off,
     m_w8_off, mem_writeU8_self]
+
+/-! ## What a call leaves of the stack pointer and the handler -/
+
+theorem sysInvokeSignedC_fields {ixPtr infosPtr infosLen seedsPtr seedsLen rc : UInt64} {s s' : SvmState}
+    (h : sysInvokeSignedC ixPtr infosPtr infosLen seedsPtr seedsLen s = .ok rc s') :
+    s'.stackSp = s.stackSp ∧ s'.cpiHandler = s.cpiHandler := by
+  unfold sysInvokeSignedC at h
+  split at h
+  · cases h; exact ⟨rfl, rfl⟩
+  · dsimp only at h
+    split at h <;> (simp only [SvmStep.ok.injEq] at h; obtain ⟨-, rfl⟩ := h; exact ⟨rfl, rfl⟩)
+
+theorem cpiExecTC_fields {tp source mint dest auth : AccountView} {accs amt sig : UInt64} {dec : UInt8}
+    {s s' : SvmState} {u : Unit}
+    (hsp : 344 ≤ s.stackSp.toNat)
+    (htp : AboveStack s.stackSp tp) (hsrc : AboveStack s.stackSp source) (hmint : AboveStack s.stackSp mint)
+    (hdst : AboveStack s.stackSp dest) (hauth : AboveStack s.stackSp auth)
+    (a0 : s.readU64 (accs + 0) = source) (a1 : s.readU64 (accs + 8) = mint) (a2 : s.readU64 (accs + 16) = dest)
+    (a3 : s.readU64 (accs + 24) = auth)
+    (h : cpiExecTC tp accs amt dec sig s = .ok u s') :
+    s'.stackSp = s.stackSp - 344 ∧ s'.cpiHandler = s.cpiHandler := by
+  obtain ⟨t, hh, hsp', -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, heq⟩ :=
+    cpiExecTC_ok hsp htp hsrc hmint hdst hauth a0 a1 a2 a3 h
+  obtain ⟨e1, e2⟩ := sysInvokeSignedC_fields heq
+  exact ⟨e1.trans hsp', e2.trans hh⟩
 
 /-- What a successful `TransferChecked` call did, seen from the state `s` before it: the token program's checks
 held, the source's balance went down and the destination's up by exactly `amt`, their total is unchanged, and
@@ -341,7 +367,7 @@ theorem cpiExecTC_transfer {tp source mint dest auth : AccountView} {accs amt si
         ¬ cs (bytesAt S.mem (auth + 8) 32) →
         ∃ g ∈ decodeSeeds t.mem sig (if sig == 0 then (0 : UInt64) else 1).toNat,
           createProgramAddress g progId = some (bytesAt S.mem (auth + 8) 32) := by
-  obtain ⟨t, hh, fr, f0, f6, f7, f1, f2, f3, f4, f5, i0, i0l, i1k, i1d, i2, i2l, i3k, m3k, m3s, heq⟩ :=
+  obtain ⟨t, hh, -, fr, f0, f6, f7, f1, f2, f3, f4, f5, i0, i0l, i1k, i1d, i2, i2l, i3k, m3k, m3s, heq⟩ :=
     cpiExecTC_ok hsp htp hsrc hmint hdst hauth a0 a1 a2 a3 h
   rw [UInt64.add_zero] at f0
   have hbN : (S.stackSp - 344).toNat + 344 ≤ S.stackSp.toNat := by
@@ -414,7 +440,8 @@ theorem tokenTransferChecked_ok {tp source mint dest auth : AccountView} {amt : 
     (hap : Apart (source + 152) (dest + 152))
     (hmax : s.readU64 (source + 80) ≤ 10485760 ∧ s.readU64 (dest + 80) ≤ 10485760)
     (h : tokenTransferChecked tp source mint dest auth amt dec s = .ok u s') :
-    TokenMoved s s' (s.stackSp - 376) s.stackSp source mint dest auth amt dec := by
+    TokenMoved s s' (s.stackSp - 376) s.stackSp source mint dest auth amt dec ∧
+      s'.stackSp = s.stackSp - 376 ∧ s'.cpiHandler = s.cpiHandler := by
   have hbN : (s.stackSp - 32).toNat + 32 = s.stackSp.toNat := by
     rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by simp; omega))]; simp; omega
   have hbR : (s.stackSp - 32).toNat + 4096 < 2 ^ 64 := by obtain ⟨h1, h2⟩ := htp; omega
@@ -453,13 +480,20 @@ theorem tokenTransferChecked_ok {tp source mint dest auth : AccountView} {amt : 
     (by rw [frame_word frS (by have := hsrc.add 80 (by decide); omega),
           frame_word frS (by have := hdst.add 80 (by decide); omega)]; exact hmax)
     h
+  have hf := cpiExecTC_fields (by simp; omega) (htp.mono hsp') (hsrc.mono hsp') (hmint.mono hsp') (hdst.mono hsp')
+    (hauth.mono hsp')
+    (by simp (disch := frame_disch) only [readU64_writeU64_same, rd_w64_off])
+    (by simp (disch := frame_disch) only [readU64_writeU64_same, rd_w64_off])
+    (by simp (disch := frame_disch) only [readU64_writeU64_same, rd_w64_off])
+    (by simp (disch := frame_disch) only [readU64_writeU64_same]) h
   have e : s.stackSp - 32 - 344 = s.stackSp - 376 := by
     rw [UInt64.sub_eq_add_neg, UInt64.sub_eq_add_neg, UInt64.sub_eq_add_neg, UInt64.add_assoc]; rfl
   have h376 : (s.stackSp - 376).toNat + 376 = s.stackSp.toNat := by
     rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by simpa using hsp))]; simp; omega
   have hm1 := hm.1
   simp only [stackSp_writeU64, e] at hm1
-  exact hm1.widen frS (by omega) (by omega) hsrc hmint hdst hauth
+  simp only [stackSp_writeU64, cpiHandler_writeU64, e] at hf
+  exact ⟨hm1.widen frS (by omega) (by omega) hsrc hmint hdst hauth, hf⟩
 
 /-- lean-svm's `tokenTransferCheckedSigned`, with its private helper replaced by the copy. -/
 theorem tokenTransferCheckedSigned_eq (tp src mint dst pda : AccountView) (amt : UInt64) (dec : UInt8) (tag : UInt32)
@@ -533,10 +567,11 @@ theorem tokenTransferCheckedSigned_ok {tp source mint dest pda : AccountView} {a
     (hmax : s.readU64 (source + 80) ≤ 10485760 ∧ s.readU64 (dest + 80) ≤ 10485760)
     (h : tokenTransferCheckedSigned tp source mint dest pda amt dec tag keySeed bump s = .ok u s') :
     TokenMoved s s' (s.stackSp - 448) s.stackSp source mint dest pda amt dec ∧
-    ∀ (cs : ByteArray → Prop) (progId : ByteArray), AgaveSigners s.cpiHandler cs progId →
+    (∀ (cs : ByteArray → Prop) (progId : ByteArray), AgaveSigners s.cpiHandler cs progId →
       ¬ cs (bytesAt s.mem (pda + 8) 32) →
       createProgramAddress [tagBytes tag, bytesAt s.mem keySeed 32, ⟨#[bump]⟩] progId =
-        some (bytesAt s.mem (pda + 8) 32) := by
+        some (bytesAt s.mem (pda + 8) 32)) ∧
+    s'.stackSp = s.stackSp - 448 ∧ s'.cpiHandler = s.cpiHandler := by
   have h448 : (s.stackSp - 448).toNat + 448 = s.stackSp.toNat := by
     rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by simpa using hsp))]; simp; omega
   have e : s.stackSp - 104 - 344 = s.stackSp - 448 := by
@@ -570,6 +605,12 @@ theorem tokenTransferCheckedSigned_ok {tp source mint dest pda : AccountView} {a
     fun a ha => frame_bytes frS (by omega)
   have hsS : S1.stackSp = b := by rw [hS1]; simp
   have hsp'' : S1.stackSp.toNat ≤ s.stackSp.toNat := hsS ▸ hsp'
+  have hf := cpiExecTC_fields (s := S1) (by rw [hS1]; simp; omega) (htp.mono hsp'') (hsrc.mono hsp'')
+    (hmint.mono hsp'') (hdst.mono hsp'') (hpda.mono hsp'')
+    (by rw [hS1]; simp (disch := frame_disch) only [readU64_writeU64_same, rd_w64_off, rd_w8_off, rd_w32_off])
+    (by rw [hS1]; simp (disch := frame_disch) only [readU64_writeU64_same, rd_w64_off, rd_w8_off, rd_w32_off])
+    (by rw [hS1]; simp (disch := frame_disch) only [readU64_writeU64_same, rd_w64_off, rd_w8_off, rd_w32_off])
+    (by rw [hS1]; simp (disch := frame_disch) only [readU64_writeU64_same, rd_w64_off, rd_w8_off, rd_w32_off]) h
   have hm := cpiExecTC_transfer (S := S1) (by rw [hS1]; simp; omega) (htp.mono hsp'') (hsrc.mono hsp'')
     (hmint.mono hsp'') (hdst.mono hsp'') (hpda.mono hsp'')
     (by rw [hS1]; simp (disch := frame_disch) only [readU64_writeU64_same, rd_w64_off, rd_w8_off, rd_w32_off])
@@ -584,7 +625,9 @@ theorem tokenTransferCheckedSigned_ok {tp source mint dest pda : AccountView} {a
   have hhS : S1.cpiHandler = s.cpiHandler := by rw [hS1]; simp
   rw [hsS] at hm
   obtain ⟨hm1, t, frT, hpd⟩ := hm
-  refine ⟨hm1.widen frS (by omega) hsp' hsrc hmint hdst hpda, fun cs progId hA hns => ?_⟩
+  have hhS' : S1.cpiHandler = s.cpiHandler := by rw [hS1]; simp
+  rw [hsS, hhS'] at hf
+  refine ⟨hm1.widen frS (by omega) hsp' hsrc hmint hdst hpda, fun cs progId hA hns => ?_, hf⟩
   rw [← fb _ (hpda.add 8 (by decide))] at hns ⊢
   obtain ⟨g, hg, hd⟩ := hpd cs progId (hhS ▸ hA) hns
   have h88 : (b + 88 == 0) = false := by
@@ -673,7 +716,8 @@ theorem transferTokens_ok {tp source mint dest auth : AccountView} {amt : UInt64
     (hap : Apart (source + 152) (dest + 152))
     (hmax : s.readU64 (source + 80) ≤ 10485760 ∧ s.readU64 (dest + 80) ≤ 10485760)
     (h : transferTokens tp source mint dest auth amt dec s = .ok u s') :
-    TokenMoved s s' (s.stackSp - 376) s.stackSp source mint dest auth amt dec := by
+    TokenMoved s s' (s.stackSp - 376) s.stackSp source mint dest auth amt dec ∧
+      s'.stackSp = s.stackSp - 376 ∧ s'.cpiHandler = s.cpiHandler := by
   unfold transferTokens at h
   obtain ⟨_, s1, h1, h2⟩ := bind_ok h
   obtain ⟨hk, hs⟩ := checkTokenProg_ok h1
@@ -690,10 +734,11 @@ theorem transferTokensSigned_ok {tp source mint dest pda : AccountView} {amt : U
     (hmax : s.readU64 (source + 80) ≤ 10485760 ∧ s.readU64 (dest + 80) ≤ 10485760)
     (h : transferTokensSigned tp source mint dest pda amt dec tag keySeed bump s = .ok u s') :
     TokenMoved s s' (s.stackSp - 448) s.stackSp source mint dest pda amt dec ∧
-    ∀ (cs : ByteArray → Prop) (progId : ByteArray), AgaveSigners s.cpiHandler cs progId →
+    (∀ (cs : ByteArray → Prop) (progId : ByteArray), AgaveSigners s.cpiHandler cs progId →
       ¬ cs (bytesAt s.mem (pda + 8) 32) →
       createProgramAddress [tagBytes tag, bytesAt s.mem keySeed 32, ⟨#[bump]⟩] progId =
-        some (bytesAt s.mem (pda + 8) 32) := by
+        some (bytesAt s.mem (pda + 8) 32)) ∧
+    s'.stackSp = s.stackSp - 448 ∧ s'.cpiHandler = s.cpiHandler := by
   unfold transferTokensSigned at h
   obtain ⟨_, s1, h1, h2⟩ := bind_ok h
   obtain ⟨hk, hs⟩ := checkTokenProg_ok h1
