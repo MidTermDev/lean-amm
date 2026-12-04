@@ -37,4 +37,7 @@ theorem exit_returns {is : Array Insn} {pc : Nat} (hx : is.getD pc .bad = .exit)
   rw [halts_iff] at h; simp only [step, hx] at h
   exact ⟨_, by simp [set], by simp [set], by simp [set], by simp [set], by simp [set], by simp [set], h⟩
 
+theorem Returns.congr_v {is : Array Insn} {f : Frame} {fs : List Frame} {v w : UInt64} {env : SvmState} {o : Out}
+    (e : v = w) (h : Returns is f fs w env o) : Returns is f fs v env o := e ▸ h
+
 end Spec
