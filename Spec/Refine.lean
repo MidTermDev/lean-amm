@@ -15,8 +15,10 @@ open LeanSVM
 
 def inputStart : UInt64 := 0x400000000
 
-/-- The program's constants are where it reads them (address 0). -/
-def Loaded (p : Prog) (env : SvmState) : Prop := ∀ i < p.ro.size, env.mem i.toUInt64 = p.ro.get! i
+/-- The program's constants are where it reads them (address 0), and the source's stack starts where the
+program's first frame does (lean-svm's default, 0x200001000: its stack buffers then lie where the build's do). -/
+def Loaded (p : Prog) (env : SvmState) : Prop :=
+  (∀ i < p.ro.size, env.mem i.toUInt64 = p.ro.get! i) ∧ env.stackSp = 0x200001000
 
 def Refines (p : Prog) (src : Ptr → SolanaM Unit) : Prop :=
   ∀ (env env' : SvmState) (fuel : Nat) (r0 : UInt64), Loaded p env →

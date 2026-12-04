@@ -40,6 +40,8 @@ globs = ["RefProgs.+"]
 [[lean_lib]]
 name = "Spec"
 globs = ["Spec.+"]
+# (symbolic runs build deep terms: a larger thread stack for the kernel)
+moreLeanArgs = ["--tstack=1048576"]
 
 [[lean_exe]]
 name = "spec-image"

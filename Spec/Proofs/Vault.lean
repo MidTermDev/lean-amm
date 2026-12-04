@@ -26,9 +26,6 @@ theorem add_fffd {n : UInt64} (h : ¬ n < 3) : n + 18446744073709551613 = n - 3 
   · have := n.toNat_lt; simp at h ⊢; omega
   · rw [UInt64.le_iff_toNat_le]; simp at h ⊢; omega
 
-@[simp] theorem toU64_eq_255 (x : UInt8) : x.toUInt64 = 255 ↔ x = 255 := by
-  have := u8_toUInt64_eq x 255 (by decide); simpa using this
-
 set_option hygiene false in
 macro "vault_leaf" : tactic => `(tactic| simp_all [← UInt64.not_lt, UInt64.add_assoc, UInt64.add_comm, fold_lits,
   store, Examples.Vault.entrypoint, Examples.Vault.transferLamports, Input.parse3,
