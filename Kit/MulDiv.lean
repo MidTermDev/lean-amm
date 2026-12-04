@@ -8,12 +8,6 @@ definitions are copied here (lean-svm's slow path is private) and shown equal to
 `ceil_eq`); the proofs are lean-svm's, with each `bv_decide` step replaced by a kernel-checked one.
 -/
 open LeanSVM
-open Lean Elab Tactic Meta in
-elab "delta_private" : tactic => do
-  let g ← getMainGoal
-  let t ← g.getType
-  let t' ← deltaExpand t (fun n => isPrivateName n)
-  replaceMainGoal [← g.replaceTargetDefEq t']
 
 namespace Kit.MD
 /-- Helper: 128-bit ÷ 64-bit unsigned division step loop (`rem < denom` invariant).

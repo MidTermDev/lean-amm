@@ -80,4 +80,46 @@ theorem readU64_writeU64_same (s : SvmState) (a v : UInt64) : (s.writeU64 a v).r
   have := v.toNat_lt
   omega
 
+@[simp] theorem mem_writeU8_self (s : SvmState) (a : UInt64) (v : UInt8) : (s.writeU8 a v).mem a = v := by
+  simp [SvmState.writeU8]
+
+theorem mem_writeU8_ne (s : SvmState) (a x : UInt64) (v : UInt8) (h : x ≠ a) : (s.writeU8 a v).mem x = s.mem x := by
+  simp [SvmState.writeU8, h]
+
+theorem readU64_writeU8_outside (s : SvmState) (a b : UInt64) (v : UInt8) (h : a < b ∨ b + 8 ≤ a)
+    (hb : b ≤ 0xFFFFFFFFFFFFFFF7) : (s.writeU8 a v).readU64 b = s.readU64 b :=
+  readU64_congr fun k hk => mem_writeU8_ne s a (b + k) v (fun he => by subst he; addr_omega)
+
+theorem mem_writeU32_outside (s : SvmState) (a x : UInt64) (v : UInt32) (ha : a ≤ 0xFFFFFFFFFFFFFFFB)
+    (hout : x < a ∨ a + 4 ≤ x) : (s.writeU32 a v).mem x = s.mem x := by
+  have ne : ∀ k : UInt64, k < 4 → x ≠ a + k := fun k hk he => by
+    subst he; addr_omega
+  unfold SvmState.writeU32 SvmState.writeU16 SvmState.writeU8
+  simp only [UInt64.add_assoc, UInt64.reduceAdd]
+  have n0 : x ≠ a := by have := ne 0 (by decide); rwa [UInt64.add_zero] at this
+  simp [n0, ne 1 (by decide), ne 2 (by decide), ne 3 (by decide)]
+
+theorem readU64_writeU32_outside (s : SvmState) (a b : UInt64) (v : UInt32) (h : a + 4 ≤ b ∨ b + 8 ≤ a)
+    (ha : a ≤ 0xFFFFFFFFFFFFFFFB) (hb : b ≤ 0xFFFFFFFFFFFFFFF7) : (s.writeU32 a v).readU64 b = s.readU64 b :=
+  readU64_congr fun k hk => mem_writeU32_outside s a (b + k) v ha (by addr_omega)
+
+/-- The bytes of a written 32-bit word, low first. -/
+theorem mem_writeU32_bytes (s : SvmState) (a : UInt64) (v : UInt32) :
+    (s.writeU32 a v).mem a = v.toUInt8 ∧ (s.writeU32 a v).mem (a + 1) = (v >>> 8).toUInt8 ∧
+    (s.writeU32 a v).mem (a + 2) = (v >>> 16).toUInt8 ∧ (s.writeU32 a v).mem (a + 3) = (v >>> 24).toUInt8 := by
+  unfold SvmState.writeU32 SvmState.writeU16 SvmState.writeU8
+  simp only [UInt64.add_assoc, UInt64.reduceAdd]
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> simp <;>
+    (apply UInt8.toNat_inj.mp; simp [UInt32.toNat_toUInt16, UInt16.toNat_toUInt8, UInt32.toNat_toUInt8,
+      UInt32.toNat_shiftRight, UInt16.toNat_shiftRight, Nat.shiftRight_eq_div_pow]; omega)
+
+@[simp] theorem cpiHandler_writeU64 (s : SvmState) (a v : UInt64) : (s.writeU64 a v).cpiHandler = s.cpiHandler := rfl
+@[simp] theorem cpiHandler_writeU32 (s : SvmState) (a : UInt64) (v : UInt32) :
+    (s.writeU32 a v).cpiHandler = s.cpiHandler := rfl
+@[simp] theorem cpiHandler_writeU8 (s : SvmState) (a : UInt64) (v : UInt8) : (s.writeU8 a v).cpiHandler = s.cpiHandler := rfl
+
+@[simp] theorem stackSp_writeU64 (s : SvmState) (a v : UInt64) : (s.writeU64 a v).stackSp = s.stackSp := rfl
+@[simp] theorem stackSp_writeU32 (s : SvmState) (a : UInt64) (v : UInt32) : (s.writeU32 a v).stackSp = s.stackSp := rfl
+@[simp] theorem stackSp_writeU8 (s : SvmState) (a : UInt64) (v : UInt8) : (s.writeU8 a v).stackSp = s.stackSp := rfl
+
 end Kit
