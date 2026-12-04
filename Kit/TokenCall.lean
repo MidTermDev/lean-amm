@@ -1,5 +1,23 @@
 import Kit.Token
 
+/-!
+# Token transfers through lean-svm's call helpers, proven
+
+`tokenTransferChecked_ok` and `tokenTransferCheckedSigned_ok` follow lean-svm's `TransferChecked` helpers byte by
+byte: the frame they build on the stack (the instruction, its four account metas and infos, its data, and for
+the signed one the seeds), then the invocation. Under `TransferCheckedSpec` the result is `TokenMoved`: the
+token program's checks held, exactly `amount` moved from the source's balance to the destination's, their
+total is unchanged, and no other byte changed but the helper's stack. Under `AgaveSigners`, a signed call whose
+authority the caller does not hold as signer succeeded only because the seeds derive the authority.
+`transferTokens` and `transferTokensSigned` add the check that the program called is SPL Token, so the
+program's id need not be assumed.
+
+What is assumed, besides the two specs: the accounts lie above the stack pointer with 16 MiB to spare before the
+end of memory (`AboveStack`; the loader puts them in the input region, above the stack), the stack has the
+376 or 448 bytes the helper uses, the two balances are apart, and the two accounts' data are within Solana's
+10 MiB. lean-svm's private helper is copied (`cpiExecTC`) and shown equal to it.
+-/
+
 namespace Kit
 
 open LeanSVM LeanSVM.CPI
@@ -613,5 +631,73 @@ theorem tokenTransferCheckedSigned_ok {tp source mint dest pda : AccountView} {a
     simp (disch := frame_disch) only [m_w64_off, mem_writeU8_self]
   rw [hk0, hk1, hk2] at hd
   exact hd
+
+/-! ## The building blocks a program uses -/
+
+/-- The SPL Token program's id, as four words (lean-svm's `TOKEN_PROG_W*`). -/
+def tokenProgramKey : UInt64 × UInt64 × UInt64 × UInt64 :=
+  (TOKEN_PROG_W0, TOKEN_PROG_W1, TOKEN_PROG_W2, TOKEN_PROG_W3)
+
+/-- lean-svm's check that an account is the SPL Token program succeeds exactly when its key is that id. -/
+theorem checkTokenProg_ok {tp : AccountView} {s s' : SvmState} {u : Unit} (h : checkTokenProg tp s = .ok u s') :
+    key s (tp + 8) = tokenProgramKey ∧ s' = s := by
+  unfold checkTokenProg loadU64 AccountView.keyPtr at h
+  simp only [bind_apply, rawLoadU64_apply, require_apply] at h
+  split at h
+  · rename_i hc; cases h
+    simp only [Bool.and_eq_true, beq_iff_eq] at hc
+    obtain ⟨⟨⟨h0, h1⟩, h2⟩, h3⟩ := hc
+    refine ⟨?_, rfl⟩
+    unfold key tokenProgramKey; rw [← h0, ← h1, ← h2, ← h3]; simp [ABI.accKeyOffset]
+  · cases h
+
+/-- Move `amount` tokens from `source` to `dest`, `authority` having signed: the token program is checked to
+be SPL Token, then called. -/
+@[inline] def transferTokens (tokenProg source mint dest authority : AccountView) (amount : UInt64)
+    (decimals : UInt8) : SolanaM Unit := do
+  checkTokenProg tokenProg
+  tokenTransferChecked tokenProg source mint dest authority amount decimals
+
+/-- The same, the program signing for `authority` with seeds `[tag, key at keySeed, bump]`. -/
+@[inline] def transferTokensSigned (tokenProg source mint dest authority : AccountView) (amount : UInt64)
+    (decimals : UInt8) (tag : UInt32) (keySeed : Ptr) (bump : UInt8) : SolanaM Unit := do
+  checkTokenProg tokenProg
+  tokenTransferCheckedSigned tokenProg source mint dest authority amount decimals tag keySeed bump
+
+theorem transferTokens_ok {tp source mint dest auth : AccountView} {amt : UInt64} {dec : UInt8}
+    {s s' : SvmState} {u : Unit}
+    (hsp : 376 ≤ s.stackSp.toNat)
+    (htp : AboveStack s.stackSp tp) (hsrc : AboveStack s.stackSp source) (hmint : AboveStack s.stackSp mint)
+    (hdst : AboveStack s.stackSp dest) (hauth : AboveStack s.stackSp auth)
+    (hT : TransferCheckedSpec s.cpiHandler tokenProgramKey)
+    (hap : Apart (source + 152) (dest + 152))
+    (hmax : s.readU64 (source + 80) ≤ 10485760 ∧ s.readU64 (dest + 80) ≤ 10485760)
+    (h : transferTokens tp source mint dest auth amt dec s = .ok u s') :
+    TokenMoved s s' (s.stackSp - 376) s.stackSp source mint dest auth amt dec := by
+  unfold transferTokens at h
+  obtain ⟨_, s1, h1, h2⟩ := bind_ok h
+  obtain ⟨hk, hs⟩ := checkTokenProg_ok h1
+  rw [hs] at h2
+  exact tokenTransferChecked_ok hsp htp hsrc hmint hdst hauth hT hk hap hmax h2
+
+theorem transferTokensSigned_ok {tp source mint dest pda : AccountView} {amt : UInt64} {dec : UInt8}
+    {tag : UInt32} {keySeed : Ptr} {bump : UInt8} {s s' : SvmState} {u : Unit}
+    (hsp : 448 ≤ s.stackSp.toNat)
+    (htp : AboveStack s.stackSp tp) (hsrc : AboveStack s.stackSp source) (hmint : AboveStack s.stackSp mint)
+    (hdst : AboveStack s.stackSp dest) (hpda : AboveStack s.stackSp pda) (hks : AboveStack s.stackSp keySeed)
+    (hT : TransferCheckedSpec s.cpiHandler tokenProgramKey)
+    (hap : Apart (source + 152) (dest + 152))
+    (hmax : s.readU64 (source + 80) ≤ 10485760 ∧ s.readU64 (dest + 80) ≤ 10485760)
+    (h : transferTokensSigned tp source mint dest pda amt dec tag keySeed bump s = .ok u s') :
+    TokenMoved s s' (s.stackSp - 448) s.stackSp source mint dest pda amt dec ∧
+    ∀ (cs : ByteArray → Prop) (progId : ByteArray), AgaveSigners s.cpiHandler cs progId →
+      ¬ cs (bytesAt s.mem (pda + 8) 32) →
+      createProgramAddress [tagBytes tag, bytesAt s.mem keySeed 32, ⟨#[bump]⟩] progId =
+        some (bytesAt s.mem (pda + 8) 32) := by
+  unfold transferTokensSigned at h
+  obtain ⟨_, s1, h1, h2⟩ := bind_ok h
+  obtain ⟨hk, hs⟩ := checkTokenProg_ok h1
+  rw [hs] at h2
+  exact tokenTransferCheckedSigned_ok hsp htp hsrc hmint hdst hpda hks hT hk hap hmax h2
 
 end Kit
