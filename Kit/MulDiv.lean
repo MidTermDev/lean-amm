@@ -728,4 +728,53 @@ theorem mulDiv128Slow_ok (a b denom outPtr : UInt64) (u : Unit) (s s' : SvmState
       unfold SolanaM.bind at h
       dsimp only [SolanaM.fail] at h; cases h
 
+/-- `mulDiv128Slow` fails only when the quotient does not fit in 64 bits, and then changes nothing. -/
+theorem mulDiv128Slow_err (a b denom outPtr e : UInt64) (s s' : SvmState) (hd : denom ≠ 0)
+    (h : mulDiv128Slow a b denom outPtr s = .err e s') :
+    2 ^ 64 ≤ a.toNat * b.toNat / denom.toNat ∧ s' = s := by
+  have hdPos : 0 < denom.toNat := by
+    have : denom.toNat ≠ 0 := fun hz => hd (UInt64.toNat_inj.mp hz)
+    omega
+  unfold mulDiv128Slow rawStoreU64 at h
+  simp only [Bind.bind, SolanaM.require] at h
+  have hsplit := mul128_split_exact a b
+  dsimp only at hsplit
+  let mask32 : UInt64 := 0xFFFFFFFF
+  let hi : UInt64 := (a >>> 32) * (b >>> 32) + (((a &&& mask32) * (b >>> 32)) >>> 32) +
+    (((a >>> 32) * (b &&& mask32)) >>> 32) + ((((((a &&& mask32) * (b &&& mask32)) >>> 32) +
+      (((a &&& mask32) * (b >>> 32)) &&& mask32) + (((a >>> 32) * (b &&& mask32)) &&& mask32))) >>> 32)
+  let lo : UInt64 := (((a &&& mask32) * (b &&& mask32)) &&& mask32) |||
+    (((((a &&& mask32) * (b &&& mask32)) >>> 32) + (((a &&& mask32) * (b >>> 32)) &&& mask32) +
+      (((a >>> 32) * (b &&& mask32)) &&& mask32)) <<< 32)
+  change hi.toNat * 18446744073709551616 + lo.toNat = a.toNat * b.toNat at hsplit
+  by_cases hhi0 : (hi == 0) = true
+  · have hhi0' := hhi0
+    dsimp only [hi, mask32] at hhi0'
+    rw [ite_eq_left_of_eq_true _ _ (eq_true hhi0')] at h
+    cases h
+  · have hhi0' := hhi0
+    dsimp only [hi, mask32] at hhi0'
+    rw [ite_eq_right_of_eq_false _ _ (eq_false hhi0')] at h
+    simp only [decide_eq_true_eq] at h
+    by_cases hlt : hi < denom
+    · have hlt' := hlt
+      dsimp only [hi, mask32] at hlt'
+      rw [ite_eq_left_of_eq_true _ _ (eq_true hlt')] at h
+      unfold SolanaM.bind at h
+      dsimp only [SolanaM.pure] at h
+      cases h
+    · have hlt' := hlt
+      dsimp only [hi, mask32] at hlt'
+      rw [ite_eq_right_of_eq_false _ _ (eq_false hlt')] at h
+      unfold SolanaM.bind at h
+      dsimp only [SolanaM.fail] at h
+      cases h
+      refine ⟨?_, rfl⟩
+      have hge : denom.toNat ≤ hi.toNat := by
+        have := mt UInt64.lt_iff_toNat_lt.mpr hlt; omega
+      apply (Nat.le_div_iff_mul_le hdPos).mpr
+      have : denom.toNat * 2 ^ 64 ≤ hi.toNat * 2 ^ 64 := Nat.mul_le_mul_right _ hge
+      rw [Nat.mul_comm] at this
+      omega
+
 end Kit.MD
