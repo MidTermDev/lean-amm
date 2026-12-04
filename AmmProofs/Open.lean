@@ -473,4 +473,201 @@ theorem openCore_ok_curve {pool : AccountView} {progId ixPtr : UInt64} {s s' : S
   · simp only [stackSp_writeU64, stackSp_writeU8]; exact Asp
   · simp only [cpiHandler_writeU64, cpiHandler_writeU8]; exact Ah
 
+theorem openPool_ok {a0 : AccountView} {progId ixPtr ixLen : UInt64} {s s' : SvmState} {u : Unit}
+    (hA0 : AllocateZeroSpec s.cpiHandler) (h : openPool a0 progId ixPtr ixLen s = .ok u s') :
+    ∃ auth mintA mintB vaultA vaultB lpMint sysProg tokenProg progA progB progA0 progB0 : AccountView,
+      (progA = tokenProg ∨ progA = progA0) ∧ (progB = tokenProg ∨ progB = progA ∨ progB = progB0) ∧
+      (OpenLayout s a0 auth mintA mintB vaultA vaultB lpMint sysProg tokenProg progA0 progB0 true →
+        OpenDone s s' a0 auth mintA mintB vaultA vaultB lpMint sysProg tokenProg progA progB progId ixPtr true) := by
+  unfold openPool at h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨-, hs⟩ := require_ok h1; rw [hs] at h
+  obtain ⟨r, s1, h1, h⟩ := bind_ok h
+  have hs := (pure_ok h).2; subst hs
+  obtain ⟨auth, mintA, mintB, vaultA, vaultB, lpMint, sysProg, tokenProg, progA, progB, progA0, progB0, hpa, hpb,
+    hd⟩ := openCore_ok_lp hA0 h1
+  exact ⟨auth, mintA, mintB, vaultA, vaultB, lpMint, sysProg, tokenProg, progA, progB, progA0, progB0, hpa, hpb,
+    fun hl => (hd hl).2⟩
+
+/-- Where the loader put a launch's accounts: as an opening's (with no LP mint), then the creator and the creator's
+A account; the two token accounts' data within 10 MiB. -/
+def CurveLayout (s : SvmState) (pool auth mintA mintB vaultA vaultB sysProg tokenProg progA0 progB0 creator creatorA :
+    AccountView) (ixPtr : UInt64) : Prop :=
+  OpenLayout s pool auth mintA mintB vaultA vaultB vaultB sysProg tokenProg progA0 progB0 false ∧
+  AboveStack s.stackSp creator ∧ AboveStack s.stackSp creatorA ∧ progB0.toNat + 8 ≤ creator.toNat ∧
+  creator.toNat + 10336 ≤ creatorA.toNat ∧
+  s.readU64 (vaultA + 80) ≤ 10485760 ∧ s.readU64 (creatorA + 80) ≤ 10485760 ∧
+  creatorA.toNat + 10336 ≤ ixPtr.toNat ∧ ixPtr.toNat + 2 ^ 24 < 2 ^ 64
+
+/-- What a successful launch did: an opening as `OpenDone` says (to the state `s1`), then the creator, who signed,
+paid exactly `amount A` from an account they own into vault A, the pool counted it as its A reserve and recorded
+the virtual B reserve; nothing else changed but those, and 576 bytes of stack in all. (The instruction data lies after
+the accounts, as the loader serializes it.) -/
+def CurveDone (s s' : SvmState) (pool auth mintA mintB vaultA vaultB sysProg tokenProg progA progB creator creatorA :
+    AccountView) (progId ixPtr : UInt64) : Prop :=
+  let virtB := s.readU64 (ixPtr + 4)
+  let amountA := s.readU64 (ixPtr + 12)
+  ∃ s1 : SvmState, OpenDone s s1 pool auth mintA mintB vaultA vaultB vaultB sysProg tokenProg progA progB progId ixPtr
+      false ∧
+    s.readU8 (creator + 1) ≠ 0 ∧ 0 < virtB.toNat ∧ 0 < amountA.toNat ∧
+    bytesAt s.mem (creatorA + 120) 32 = bytesAt s.mem (creator + 8) 32 ∧
+    amountA.toNat ≤ (s.readU64 (creatorA + 152)).toNat ∧
+    (s'.readU64 (creatorA + 152)).toNat = (s.readU64 (creatorA + 152)).toNat - amountA.toNat ∧
+    (s'.readU64 (vaultA + 152)).toNat = (s.readU64 (vaultA + 152)).toNat + amountA.toNat ∧
+    s'.readU64 (pool + 296) = amountA ∧ s'.readU64 (pool + 328) = virtB ∧
+    (∀ x : UInt64, x.toNat + 576 < s.stackSp.toNat ∨ s.stackSp.toNat ≤ x.toNat →
+      Outside x (creatorA + 152) → Outside x (vaultA + 152) → Outside x (pool + 296) → Outside x (pool + 328) →
+      s'.mem x = s1.mem x)
+
+set_option maxHeartbeats 4000000 in
+theorem openCurve_ok {a0 : AccountView} {progId ixPtr ixLen : UInt64} {s s' : SvmState} {u : Unit}
+    (hA0 : AllocateZeroSpec s.cpiHandler)
+    (hT1 : TransferCheckedSpec s.cpiHandler tokenProgramKey) (hT2 : TransferCheckedSpec s.cpiHandler token2022Key)
+    (h : openCurve a0 progId ixPtr ixLen s = .ok u s') :
+    ∃ auth mintA mintB vaultA vaultB sysProg tokenProg progA progB progA0 progB0 creator creatorA : AccountView,
+      (progA = tokenProg ∨ progA = progA0) ∧ (progB = tokenProg ∨ progB = progA ∨ progB = progB0) ∧
+      (CurveLayout s a0 auth mintA mintB vaultA vaultB sysProg tokenProg progA0 progB0 creator creatorA ixPtr →
+        CurveDone s s' a0 auth mintA mintB vaultA vaultB sysProg tokenProg progA progB creator creatorA progId
+          ixPtr) := by
+  unfold openCurve at h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨-, hs⟩ := require_ok h1; rw [hs] at h
+  obtain ⟨⟨last, mA, vA, pA, au⟩, s1, hoc, h⟩ := bind_ok h
+  dsimp only at h
+  obtain ⟨auth, mintA, mintB, vaultA, vaultB, lpMint, sysProg, tokenProg, progA, progB, progA0, progB0, hpa, hpb,
+    hlp, hd⟩ := openCore_ok_curve hA0 hoc
+  rw [hlp] at hd
+  obtain ⟨creator, s2, h1, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok h1; rw [hs] at h
+  obtain ⟨creatorA, s2, h1, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok h1; rw [hs] at h
+  obtain ⟨_, s2, h1, h⟩ := bind_ok h
+  rw [show AccountView.isSigner creator s1 = .ok (s1.readU8 (creator + 1) != 0) s1 from rfl] at h1
+  simp only [SvmStep.ok.injEq] at h1; obtain ⟨rfl, hs⟩ := h1; rw [← hs] at h
+  obtain ⟨_, s2, h1, h⟩ := bind_ok h; obtain ⟨hcs, hs⟩ := require_ok h1; rw [hs] at h
+  have h := load64_ok h
+  have h := load64_ok h
+  obtain ⟨_, s2, h1, h⟩ := bind_ok h; obtain ⟨hva, hs⟩ := require_ok h1; rw [hs] at h
+  have h := load8_ok h
+  obtain ⟨_, s2, ht, h⟩ := bind_ok h
+  obtain ⟨_, s3, hw1, hfin⟩ := bind_ok h
+  refine ⟨auth, mintA, mintB, vaultA, vaultB, sysProg, tokenProg, progA, progB, progA0, progB0, creator, creatorA,
+    hpa, hpb, fun hl => ?_⟩
+  obtain ⟨hol, Ac, AcA, hc1, hc2, hmv, hmc, hix1, hix2⟩ := hl
+  obtain ⟨hr, hod⟩ := hd hol
+  simp only [Prod.mk.injEq] at hr
+  obtain ⟨e1, e2, e3, e4, e5⟩ := hr
+  subst last mA vA pA au
+  have hod' := hod
+  obtain ⟨-, -, -, -, -, kA, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, ofr,
+    osp, oh⟩ := hod'
+  obtain ⟨hsp, hab, hspc, hB0⟩ := hol
+  simp only [List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq] at hab
+  obtain ⟨Ap, Aa, AmA, AmB, AvA, AvB, -, Asy, Atp, ApA0, ApB0⟩ := hab
+  simp only [Bool.false_eq_true, ite_false, List.cons_append, List.nil_append, List.append_nil, Spaced] at hspc
+  obtain ⟨d1, d2, d3, d4, d5, d6, d7, d8, -⟩ := hspc
+  have ⟨p1, p2⟩ := Ap; have ⟨a1, a2⟩ := Aa; have ⟨mA1, mA2⟩ := AmA; have ⟨mB1, mB2⟩ := AmB
+  have ⟨vA1, vA2⟩ := AvA; have ⟨vB1, vB2⟩ := AvB; have ⟨sy1, sy2⟩ := Asy
+  have ⟨tp1, tp2⟩ := Atp; have ⟨pA1, pA2⟩ := ApA0; have ⟨pB1, pB2⟩ := ApB0
+  have ⟨c1, c2⟩ := Ac; have ⟨cA1, cA2⟩ := AcA
+  have ApA : AboveStack s.stackSp progA := by rcases hpa with e | e <;> rw [e] <;> assumption
+  have ⟨qA1, qA2⟩ := ApA
+  have hqA : tokenProg.toNat ≤ progA.toNat := by rcases hpa with e | e <;> rw [e] <;> omega
+  have s200 : (s.stackSp - 200).toNat + 200 = s.stackSp.toNat := by
+    rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by simpa using (show 200 ≤ s.stackSp.toNat by omega)))]
+    simp; omega
+  have s1N : s1.stackSp.toNat + 200 = s.stackSp.toNat := by rw [osp]; exact s200
+  -- the opening's frame, as a predicate
+  have F1 : ∀ x : UInt64, (x.toNat + 200 < s.stackSp.toNat ∨ s.stackSp.toNat ≤ x.toNat) ∧
+      (x.toNat < a0.toNat + 88 ∨ a0.toNat + 296 ≤ x.toNat) → s1.mem x = s.mem x := fun x ⟨h1, h2⟩ => ofr x h1 h2
+  have hT : TransferCheckedSpec s1.cpiHandler (key s (progA + 8)) := by
+    rw [oh]; rcases kA with e | e <;> rw [e] <;> assumption
+  have s1A : ∀ a : AccountView, AboveStack s.stackSp a → AboveStack s1.stackSp a := fun a ha => ha.mono (by omega)
+  obtain ⟨T1, T1sp, -⟩ := Kit.tokenTransferChecked_ok (K := key s (progA + 8)) (by omega)
+    (s1A _ ApA) (s1A _ AcA) (s1A _ AmA) (s1A _ AvA) (s1A _ Ac) hT
+    (key_of_frame F1 fun k hk => by fr_omega)
+    (by unfold Apart; fr_omega)
+    (by rw [rd_of_frame F1 (fun k hk => by fr_omega), rd_of_frame F1 (fun k hk => by fr_omega)]; exact ⟨hmc, hmv⟩)
+    ht
+  obtain ⟨-, -, tc3, -, tb1, tb2, tb3, -, F2⟩ := T1
+  have s1M : (s1.stackSp - 376).toNat + 376 = s1.stackSp.toNat := by
+    rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by simp; omega))]; simp; omega
+  -- the two counts written
+  unfold storeU64 rawStoreU64 AccountView.dataPtr at hw1 hfin
+  simp only [SvmStep.ok.injEq, ABI.accDataOffset, offResA, offVirtB, UInt64.add_assoc, UInt64.reduceAdd] at hw1 hfin
+  obtain ⟨-, hs3⟩ := hw1; obtain ⟨-, hs'⟩ := hfin
+  have rdS : ∀ a : UInt64, a.toNat + 8 ≤ a0.toNat + 296 ∨ a0.toNat + 336 ≤ a.toNat →
+      a.toNat + 8 < 2 ^ 64 → s'.readU64 a = s2.readU64 a := by
+    intro a ha ha'
+    rw [← hs', readU64_writeU64_disjoint _ _ _ _ (by fr_omega) (by fr_omega) (by fr_omega), ← hs3,
+      readU64_writeU64_disjoint _ _ _ _ (by fr_omega) (by fr_omega) (by fr_omega)]
+  have ix4 : s1.readU64 (ixPtr + 4) = s.readU64 (ixPtr + 4) := rd_of_frame F1 fun k hk => by fr_omega
+  have ix12 : s1.readU64 (ixPtr + 12) = s.readU64 (ixPtr + 12) := rd_of_frame F1 fun k hk => by fr_omega
+  rw [ix12] at tb1 tb2 tb3 hs3 hva
+  rw [ix4] at hs' hva
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hva
+  unfold CurveDone
+  dsimp only
+  refine ⟨s1, hod, ?_, UInt64.lt_iff_toNat_lt.mp hva.1, UInt64.lt_iff_toNat_lt.mp hva.2, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · have := F1 (creator + 1) ⟨by fr_omega, by fr_omega⟩
+    simp only [bne_iff_ne, ne_eq] at hcs
+    show s.mem (creator + 1) ≠ 0
+    rw [← this]; exact hcs
+  · rw [← bytes_of_frame F1 (fun i hi => by fr_omega) (a := creatorA + 120),
+      ← bytes_of_frame F1 (fun i hi => by fr_omega) (a := creator + 8)]; exact tc3
+  · rw [← rd_of_frame F1 (fun k hk => by fr_omega) (a := creatorA + 152)]; exact tb2
+  · rw [rdS _ (by fr_omega) (by fr_omega), tb1, rd_of_frame F1 (fun k hk => by fr_omega)]
+  · rw [rdS _ (by fr_omega) (by fr_omega), tb3, rd_of_frame F1 (fun k hk => by fr_omega)]
+  · rw [← hs', readU64_writeU64_disjoint _ _ _ _ (by fr_omega) (by fr_omega) (by fr_omega), ← hs3,
+      readU64_writeU64_same]
+  · rw [← hs', readU64_writeU64_same]
+  · intro x hx o1 o2 o3 o4
+    rw [← hs', mem_writeU64_outside _ _ _ _ (by fr_omega) o4, ← hs3, mem_writeU64_outside _ _ _ _ (by fr_omega) o3]
+    exact F2 x (by omega) o1 o2
+
+set_option linter.unusedSimpArgs false in
+/-- The deployed program's entrypoint: a successful run whose instruction is byte 0 parsed its input without
+changing anything, and then did what `openPool_ok` says. -/
+theorem entrypoint_openPool {input : Ptr} {s s' : SvmState} {u : Unit}
+    (hA0 : AllocateZeroSpec s.cpiHandler)
+    (h : entrypoint input s = .ok u s') :
+    ∃ n a0 ix progId, Input.parseIxOnly input s = .ok (n, a0, ix, progId) s ∧
+      (s.readU8 ix.ptr = 0 →
+        ∃ auth mintA mintB vaultA vaultB lpMint sysProg tokenProg progA progB progA0 progB0 : AccountView,
+          (progA = tokenProg ∨ progA = progA0) ∧ (progB = tokenProg ∨ progB = progA ∨ progB = progB0) ∧
+          (OpenLayout s a0 auth mintA mintB vaultA vaultB lpMint sysProg tokenProg progA0 progB0 true →
+            OpenDone s s' a0 auth mintA mintB vaultA vaultB lpMint sysProg tokenProg progA progB progId ix.ptr true)) := by
+  unfold entrypoint at h
+  obtain ⟨⟨n, a0, ix, progId⟩, s1, h1, h2⟩ := bind_ok h
+  have hs := parseIxOnly_ok h1; rw [hs] at h1 h2
+  refine ⟨n, a0, ix, progId, h1, fun hop => ?_⟩
+  dsimp only at h2
+  obtain ⟨_, s2, h3, h4⟩ := bind_ok h2; obtain ⟨-, hs⟩ := require_ok h3; rw [hs] at h4
+  have h5 := load8_ok h4
+  rw [UInt64.add_zero, hop] at h5
+  simp only [show ((0 : UInt8) == 0) = true from rfl, Bool.false_eq_true, ite_false, ite_true] at h5
+  obtain ⟨_, s3, h6, h7⟩ := bind_ok h5; obtain ⟨-, hs⟩ := require_ok h6; rw [hs] at h7
+  exact openPool_ok hA0 h7
+
+/-- The deployed program's entrypoint: a successful run whose instruction is byte 4 parsed its input without
+changing anything, and then did what `openCurve_ok` says. -/
+theorem entrypoint_openCurve {input : Ptr} {s s' : SvmState} {u : Unit}
+    (hA0 : AllocateZeroSpec s.cpiHandler)
+    (hT1 : TransferCheckedSpec s.cpiHandler tokenProgramKey) (hT2 : TransferCheckedSpec s.cpiHandler token2022Key)
+    (h : entrypoint input s = .ok u s') :
+    ∃ n a0 ix progId, Input.parseIxOnly input s = .ok (n, a0, ix, progId) s ∧
+      (s.readU8 ix.ptr = 4 →
+        ∃ auth mintA mintB vaultA vaultB sysProg tokenProg progA progB progA0 progB0 creator creatorA : AccountView,
+          (progA = tokenProg ∨ progA = progA0) ∧ (progB = tokenProg ∨ progB = progA ∨ progB = progB0) ∧
+          (CurveLayout s a0 auth mintA mintB vaultA vaultB sysProg tokenProg progA0 progB0 creator creatorA ix.ptr →
+            CurveDone s s' a0 auth mintA mintB vaultA vaultB sysProg tokenProg progA progB creator creatorA progId
+              ix.ptr)) := by
+  unfold entrypoint at h
+  obtain ⟨⟨n, a0, ix, progId⟩, s1, h1, h2⟩ := bind_ok h
+  have hs := parseIxOnly_ok h1; rw [hs] at h1 h2
+  refine ⟨n, a0, ix, progId, h1, fun hop => ?_⟩
+  dsimp only at h2
+  obtain ⟨_, s2, h3, h4⟩ := bind_ok h2; obtain ⟨-, hs⟩ := require_ok h3; rw [hs] at h4
+  have h5 := load8_ok h4
+  rw [UInt64.add_zero, hop] at h5
+  simp only [show ((4 : UInt8) == 0) = false from rfl, show ((4 : UInt8) == 1) = false from rfl, show ((4 : UInt8) == 2) = false from rfl, show ((4 : UInt8) == 3) = false from rfl, show ((4 : UInt8) == 4) = true from rfl, Bool.false_eq_true, ite_false, ite_true] at h5
+  obtain ⟨_, s3, h6, h7⟩ := bind_ok h5; obtain ⟨-, hs⟩ := require_ok h6; rw [hs] at h7
+  exact openCurve_ok hA0 hT1 hT2 h7
+
 end AmmProofs
