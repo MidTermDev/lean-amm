@@ -29,3 +29,13 @@ root = "RefineEx"
 # Proven building blocks for programs (Phase 3)
 [[lean_lib]]
 name = "Kit"
+
+# The compiled program against its Lean source, proven (Phase 2): sBPF v3 as a definition, and its check
+# against leanClient's model
+[[lean_lib]]
+name = "Spec"
+globs = ["Spec.+"]
+
+[[lean_exe]]
+name = "spec-image"
+root = "SpecImage"

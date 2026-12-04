@@ -5,6 +5,9 @@
 #               the tests give it and on mutations of them: same exit, same bytes left (scripts/refine.sh). The
 #               source runs under Agave's runtime rules (RefineRuntime.lean); REFINE=refine for lean-svm's alone
 # make refine-ex IMAGE=…   the same for lean-svm's nine example programs, on the inputs its own tests give them
+# make proven   lean-svm's example programs built, and the kernel checks that the bytes of each one in
+#               PROVEN do what its Lean source says (Spec/: the semantics, Spec/Built: this build, Spec/Proofs)
+# make spec-check IMAGE=…   the semantics those proofs use (Spec/Sbpf.lean) against leanClient's model, case by case
 # make web      the market page's bundle, web/app.js
 # make onchain PROGRAM=<address> [URL=…]   is that program this build, the one the proofs are about?
 # make verify-image   the image solana-verify builds it in (verify/Dockerfile)
@@ -55,4 +58,19 @@ refine-ex:
 	scripts/refine-ex.sh build/lsvm/cases $(IMAGE)
 	scripts/refine-ex.sh build/lsvm/mutated $(IMAGE)
 
-.PHONY: test proofs refine refine-ex onchain verify-image web
+PROVEN = Noop:noop Counter:counter
+proven:
+	$(LAKE) build Examples
+	mkdir -p build/lsvm/build
+	for p in $(PROVEN); do $(LAKE) exe lean-svm build Examples.$${p%%:*} Examples.$${p%%:*}.entrypoint \
+		-o build/lsvm/build/$${p##*:}.so > /dev/null && node scripts/spec-gen.mjs build/lsvm/build/$${p##*:}.so \
+		$${p##*:} > Spec/Built/$${p##*:}.lean; done
+	$(LAKE) build Spec
+
+spec-check: refine-ex
+	$(LAKE) build spec-image
+	RUNNER=spec-image scripts/refine-ex.sh build/lsvm/cases $(IMAGE)
+	RUNNER=spec-image scripts/refine-ex.sh build/lsvm/mutated $(IMAGE)
+	REFINE=spec-image scripts/refine.sh build/refine/cases $(IMAGE)
+
+.PHONY: test proofs refine refine-ex onchain verify-image web proven spec-check
