@@ -14,3 +14,10 @@ name = "LeanAmm"
 [[lean_exe]]
 name = "refine"
 root = "Refine"
+
+[[lean_lib]]
+name = "RefineRuntime"
+
+[[lean_exe]]
+name = "refine2"
+root = "Refine2"
