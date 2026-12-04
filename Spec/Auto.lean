@@ -64,6 +64,12 @@ theorem skip_loop_set {is : Array Insn} {pc exit N T C : Nat} (hl : SkipLoopAt i
       refine ⟨t, halts_congr_reg (fun i => ?_) hh⟩
       by_cases a : i = C <;> by_cases b : i = T <;> by_cases c : i = N <;> simp_all [set, skipV, nextAcc]
 
+/-- `x - k` as the build computes it, `x + (2^64 - k)`. -/
+theorem sub_lit (x : UInt64) (k : Nat) :
+    x - (no_index (OfNat.ofNat k : UInt64)) = x + UInt64.ofNat (2 ^ 64 - k % 2 ^ 64) := by
+  apply UInt64.toNat_inj.mp; rw [UInt64.toNat_add]
+  simp only [UInt64.toNat_sub, UInt64.toNat_ofNat, UInt64.toNat_ofNat']; omega
+
 theorem add_left_comm' (a b c : UInt64) : a + (b + c) = b + (a + c) := by
   rw [← UInt64.add_assoc, UInt64.add_comm a b, UInt64.add_assoc]
 
@@ -93,33 +99,60 @@ def headIte : TacticM (Option Expr) := withMainContext do
   let t ← instantiateMVars (← getMainTarget)
   return (t.find? fun e => e.isAppOfArity ``ite 5 && !(e.getArg! 1).hasLooseBVars).map (·.getArg! 1)
 
+theorem pure_eq {α : Type} (a : α) : (Pure.pure a : SolanaM α) = SolanaM.pure a := id rfl
+
+/-- lean-svm's library as the source runs it: definitions unfolded, and theorems. -/
+def libDefs : Array Name := #[``SolanaM.runEntry, ``SolanaM.pure, ``SolanaM.require, ``SolanaM.fail,
+  ``rawLoadU8, ``rawLoadU16, ``rawLoadU32, ``rawLoadU64, ``rawStoreU8, ``rawStoreU16, ``rawStoreU32, ``rawStoreU64,
+  ``loadU8, ``loadU16, ``loadU32, ``loadU64, ``storeU8, ``storeU16, ``storeU32, ``storeU64, ``stackAlloc,
+  ``rawStackAlloc, ``checkedAdd64, ``checkedSub64, ``pubkeyEq, ``LeanSVM.log, ``sysLog, ``sha256, ``sysSha256,
+  ``getClock, ``sysGetClock, ``memset, ``sysMemset, ``sysMemset.loop, ``memcpy, ``sysMemcpy, ``sysMemcpy.loop,
+  ``sysMemcmp, ``inputStart, ``nextAcc, ``Input.parse1, ``Input.parse2, ``Input.parse3, ``Input.parse4,
+  ``Input.parseIxOnly, ``Input.numAccounts, ``Input.firstAccount, ``AccountView.isWritable, ``AccountView.isSigner,
+  ``AccountView.ownerPtr, ``AccountView.keyPtr, ``AccountView.dataPtr, ``AccountView.dataLen, ``AccountView.lamports,
+  ``AccountView.setLamports, ``AccountView.readDataU8, ``AccountView.readDataU64, ``AccountView.writeDataU8,
+  ``AccountView.writeDataU64, ``ABI.accIsWritableOffset, ``ABI.accIsSignerOffset, ``ABI.accOwnerOffset,
+  ``ABI.accKeyOffset, ``ABI.accDataLenOffset, ``ABI.accDataOffset, ``ABI.accLamportsOffset, ``Err.notEnoughAccountKeys, ``store]
+
+def libThms : Array Name := #[``pure_eq, ``solanaBind_apply, ``andThen_ok, ``andThen_err, ``UInt64.not_lt, ``UInt64.not_le,
+  ``UInt64.add_assoc, ``UInt64.add_comm, ``add_left_comm', ``sub_lit, ``UInt64.toNat_add,
+  ``nextCursor_eq, ``skipAccounts_eq']
+
+/-- `n`'s unfolding as a rewrite with a proof. As a definitional step simp would also make it inside code the run
+has not reached (in the continuation of a bind, which `andThen_congr` keeps it from rewriting), and unfold every
+path of the program at every exit. -/
+def addUnfold (thms : SimpTheorems) (n : Name) : MetaM SimpTheorems := do
+  let some e ← getUnfoldEqnFor? n (nonRec := true) | return thms
+  let ci ← getConstInfo e
+  let pf := mkApp2 (mkConst ``id [levelZero]) ci.type (mkConst e (ci.levelParams.map mkLevelParam))
+  thms.add (.other n) ci.levelParams.toArray pf
+
+/-- The source run along the goal's path, with the build's facts (the hypotheses). -/
+def evalSrc (ns : Name) (g : MVarId) : MetaM (Option MVarId) := g.withContext do
+  let mut thms ← getSimpTheorems
+  thms ← thms.addConst ``bind_apply (post := false)
+  for n in libThms do thms ← thms.addConst n
+  for n in libDefs ++ (← nsDefs ns).map (·.getId) do thms ← addUnfold thms n
+  for d in ← getLCtx do
+    if !d.isImplementationDetail && (← isProp d.type) then thms ← thms.add (.fvar d.fvarId) #[] d.toExpr
+  let ctx ← Simp.mkContext (config := { implicitDefEqProofs := false }) (simpTheorems := #[thms])
+    (congrTheorems := ← getSimpCongrTheorems)
+  let (r, _) ← simpGoal g ctx (simprocs := #[← Simp.getSimprocs])
+  return r.map (·.2)
+
 set_option hygiene false in
 /-- At an exit: the source run on the same memory, evaluated in order along the path the build took; where the
 build's facts do not settle a test of the source (it compares in another order), both ways are taken. -/
 elab "src_leaf " ns:ident : tactic => do
-  let ids ← (← nsDefs ns.getId).mapM fun i => `(Lean.Parser.Tactic.simpLemma| $i:ident)
   -- sums in one order on both sides (the build's facts first, then the source evaluated with them)
-  runT `(tactic| try simp only [UInt64.add_assoc, UInt64.add_comm, add_left_comm', UInt64.sub_eq_add_neg,
-    UInt64.toNat_add, nextAcc] at *)
+  runT `(tactic| try simp only [UInt64.add_assoc, UInt64.add_comm, add_left_comm', sub_lit, UInt64.toNat_add,
+    nextAcc, Nat.reducePow, Nat.reduceMod, Nat.reduceSub, Nat.reduceAdd, UInt64.reduceOfNat, UInt64.reduceAdd,
+    UInt64.reduceToNat] at *)
   let rec go : Nat → MVarId → TacticM (List MVarId)
     | 0, g => return [g]
     | fuel + 1, g => do
+      let some g ← (try evalSrc ns.getId g catch _ => pure (some g)) | return []
       setGoals [g]
-      runT `(tactic| try simp (config := { implicitDefEqProofs := false }) [*, ↓bind_apply, solanaBind_apply,
-        andThen_ok, andThen_err, UInt64.not_lt, UInt64.not_le, UInt64.add_assoc, UInt64.add_comm, add_left_comm',
-        UInt64.sub_eq_add_neg, UInt64.toNat_add, nextAcc,
-        store, SolanaM.runEntry, Pure.pure, SolanaM.pure, SolanaM.require, SolanaM.fail,
-        rawLoadU8, rawLoadU16, rawLoadU32, rawLoadU64, rawStoreU8, rawStoreU16, rawStoreU32, rawStoreU64,
-        loadU8, loadU16, loadU32, loadU64, storeU8, storeU16, storeU32, storeU64, stackAlloc, rawStackAlloc,
-        checkedAdd64, checkedSub64, pubkeyEq, LeanSVM.log, sysLog, sha256, sysSha256, getClock, sysGetClock,
-        inputStart, nextCursor_eq, skipAccounts_eq', Input.parse1, Input.parse2, Input.parse3, Input.parse4, Input.parseIxOnly, Input.numAccounts,
-        Input.firstAccount, AccountView.isWritable, AccountView.isSigner, AccountView.ownerPtr, AccountView.keyPtr,
-        AccountView.dataPtr, AccountView.dataLen, AccountView.lamports, AccountView.setLamports,
-        AccountView.readDataU8, AccountView.readDataU64, AccountView.writeDataU8, AccountView.writeDataU64,
-        ABI.accIsWritableOffset, ABI.accIsSignerOffset, ABI.accOwnerOffset, ABI.accKeyOffset, ABI.accDataLenOffset,
-        ABI.accDataOffset, ABI.accLamportsOffset,
-        Err.notEnoughAccountKeys, $ids,*])
-      let [g] ← getUnsolvedGoals | return []
       let some c ← headIte | return [g]
       let (g1, g2) ← g.byCases c `hc
       return (← go fuel g1.mvarId) ++ (← go fuel g2.mvarId)
@@ -128,7 +161,7 @@ elab "src_leaf " ns:ident : tactic => do
     setGoals [g]
     -- what is left: the two memories, byte by byte
     runT `(tactic| try simp_all (config := { implicitDefEqProofs := false }) [UInt64.not_lt, UInt64.not_le,
-      UInt64.add_assoc, UInt64.add_comm, add_left_comm', UInt64.sub_eq_add_neg, UInt64.toNat_add, nextAcc, writeU8_mem, writeU16_mem, writeU32_mem, writeU64_mem, writeBytes_mem,
+      UInt64.add_assoc, UInt64.add_comm, add_left_comm', sub_lit, UInt64.toNat_add, nextAcc, writeU8_mem, writeU16_mem, writeU32_mem, writeU64_mem, writeBytes_mem,
       readU64_mem, readSliceVec_mem, readBytes_mem])
     -- a path the two sides cannot both take: comparisons that contradict, as sums of naturals
     runT `(tactic| all_goals try (simp only [UInt64.lt_iff_toNat_lt, UInt64.le_iff_toNat_le, UInt64.toNat_add,
@@ -244,6 +277,26 @@ def haltsPc : TacticM (Option (Option Nat)) := withMainContext do
   unless m.isAppOfArity ``Mach.mk 4 do return none
   return some (m.getArg! 1).nat?
 
+/-- A numeral among the values of nested `if`s. -/
+partial def litLeaf (e : Expr) : Bool :=
+  e.isAppOfArity ``OfNat.ofNat 3 || (e.isAppOfArity ``ite 5 && (litLeaf (e.getArg! 3) || litLeaf (e.getArg! 4)))
+
+/-- In `h`, each register that a joined branch left as `if c then a else b` (no numeral among its values: a cursor,
+as lean-svm's `nextCursor` gives, not a flag) becomes a variable `c` with `hj : (if …) = c`, so that terms stay small. -/
+def genIte : TacticM Unit := withMainContext do
+  let some d := (← getLCtx).findFromUserName? `h | return
+  let ty ← instantiateMVars d.type
+  unless ty.isAppOfArity ``Halts 3 do return
+  let m := ty.getArg! 1
+  unless m.isAppOfArity ``Mach.mk 4 do return
+  let r := m.getArg! 0
+  unless r.isAppOfArity ``R 11 do return
+  let vs := r.getAppArgs.filter fun v => v.isAppOfArity ``ite 5 && !litLeaf v
+  if vs.isEmpty then return
+  let args := vs.toList.eraseDups.toArray.map fun v => { expr := v, xName? := `c, hName? := `hj : GeneralizeArg }
+  let (_, _, g) ← (← getMainGoal).generalizeHyp args #[d.fvarId]
+  replaceMainGoal [g]
+
 set_option hygiene false in
 /-- Step every goal's run until it exits (or reaches `stop`): account walks by their `SkipLoopAt` facts,
 branches that meet again (`joins`: branch ↦ meeting point) by `halts_join`, other branches split. -/
@@ -293,6 +346,9 @@ where
       else rest := rest.push g
     setGoals (← rest.filterM fun g => not <$> g.isAssigned).toList
     runT `(tactic| (clear h; have h := h'; clear h'))
+    runT `(tactic| try simp only [Rite_R, ite_self] at h)
+    genIte
+
 
 syntax "auto_sym " "[" term,* "]" "[" (num " => " num),* "]" (" until " num)? : tactic
 elab_rules : tactic

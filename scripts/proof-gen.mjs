@@ -57,7 +57,7 @@ ${loops.map((l) => `
 theorem ${name}_loop_${l.pc} : SkipLoopAt Built.${name}Is ${l.pc} ${l.exit} ${l.N} ${l.T} ${l.C} := by simp [SkipLoopAt]`).join('')}
 
 set_option maxHeartbeats 0 in
-set_option maxRecDepth 100000 in
+set_option maxRecDepth 200000 in
 theorem ${name}_refines : Refines Built.${name} ${ns}.entrypoint := by
   refine_auto ${name} ${ns} [${loops.map((l) => `${name}_loop_${l.pc}`).join(', ')}]
     [${joins.join(', ')}]
