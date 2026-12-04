@@ -6,8 +6,9 @@ import AmmProofs.Swap
 Of `LeanAmm.deposit` and `LeanAmm.withdraw` themselves (nothing in `LeanAmm/` changes). Both begin with
 `liquidityAccounts`, which walks fourteen accounts and checks them; `liquidityAccounts_ok` says what a success
 of it means. `deposit_ok` and `withdraw_ok` then say, given where the loader put the accounts (`LiqLayout`), and
-under the token programs' specs (`TransferCheckedSpec` for SPL Token and Token-2022, `MintToSpec` and `BurnSpec`
-for the LP token, which is an SPL Token mint), what the instruction did, in the style of `swap_ok`.
+under the token programs' specs (`TransferCheckedSpecFor MintHarmless` for SPL Token and Token-2022, `MintToSpec`
+and `BurnSpec` for the LP token, which is an SPL Token mint) and given that the pool's mints are harmless
+(`MintOk`), what the instruction did, in the style of `swap_ok`.
 -/
 
 namespace AmmProofs
@@ -139,13 +140,15 @@ def WithdrawDone (s s' : SvmState) (l : Liquidity) (ixPtr : UInt64) : Prop :=
 
 set_option maxHeartbeats 8000000 in
 theorem withdraw_ok {a0 : AccountView} {progId ixPtr ixLen : UInt64} {s s' : SvmState} {u : Unit}
-    (hT1 : TransferCheckedSpec s.cpiHandler tokenProgramKey) (hT2 : TransferCheckedSpec s.cpiHandler token2022Key)
+    (hT1 : TransferCheckedSpecFor MintHarmless s.cpiHandler tokenProgramKey)
+    (hT2 : TransferCheckedSpecFor MintHarmless s.cpiHandler token2022Key)
     (hB : BurnSpec s.cpiHandler tokenProgramKey)
     (h : withdraw a0 progId ixPtr ixLen s = .ok u s') :
     ∃ (l : Liquidity) (progA0 progB0 : AccountView), l.user = a0 ∧ key s (l.pool + 40) = key s progId ∧
       key s (l.pool + 88 + offVaultA) = key s (l.vaultA + 8) ∧ key s (l.pool + 88 + offVaultB) = key s (l.vaultB + 8) ∧
       key s (l.pool + 88 + offLpMint) = key s (l.lpMint + 8) ∧ key s (l.pool + 88 + offAuth) = key s (l.auth + 8) ∧
-      (LiqLayout s l progA0 progB0 → WithdrawDone s s' l ixPtr) := by
+      (LiqLayout s l progA0 progB0 → MintOk s l.mintA l.mintB → MintOk s l.mintB l.vaultA →
+        WithdrawDone s s' l ixPtr) := by
   unfold withdraw at h
   obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨-, hs⟩ := require_ok h1; rw [hs] at h
   obtain ⟨l, s1, h1, h⟩ := bind_ok h
@@ -171,7 +174,7 @@ theorem withdraw_ok {a0 : AccountView} {progId ixPtr ixLen : UInt64} {s s' : Svm
   obtain ⟨_, s4, htB, h⟩ := bind_ok h
   obtain ⟨_, s5, hw1, h⟩ := bind_ok h
   obtain ⟨_, s6, hw2, h⟩ := bind_ok h
-  refine ⟨l, progA0, progB0, hu, hown, rVA, rVB, rLp, rAuth, fun hl => ?_⟩
+  refine ⟨l, progA0, progB0, hu, hown, rVA, rVB, rLp, rAuth, fun hl hMA hMB => ?_⟩
   obtain ⟨hsp, hab, hspc, hB0, hm1, hm2, hm3, hm4, hm5, hm6⟩ := hl
   simp only [List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq] at hab
   obtain ⟨Au, Ap, Aa, AmA, AmB, AvA, AvB, AuA, AuB, Alp, AuL, Atp, ApA0, ApB0⟩ := hab
@@ -193,7 +196,7 @@ theorem withdraw_ok {a0 : AccountView} {progId ixPtr ixLen : UInt64} {s s' : Svm
     AmmProofs.withdrawStep_ok _ _ _ _ _ _ s s1 outA outB nA nB nS (by omega) hws
   have hT : ∀ t : SvmState, t.cpiHandler = s.cpiHandler → ∀ p : AccountView,
       (key s (p + 8) = tokenProgramKey ∨ key s (p + 8) = token2022Key) →
-      TransferCheckedSpec t.cpiHandler (key s (p + 8)) := by
+      TransferCheckedSpecFor MintHarmless t.cpiHandler (key s (p + 8)) := by
     intro t ht p hp; rw [ht]; rcases hp with e | e <;> rw [e] <;> assumption
   have hbump : s1.readU8 (l.pool.dataPtr + offBump) = s.mem (l.pool + 96) := by
     show s1.mem (l.pool + 88 + 8) = _
@@ -224,7 +227,8 @@ theorem withdraw_ok {a0 : AccountView} {progId ixPtr ixLen : UInt64} {s s' : Svm
     (key_of_frame G2 fun k hk => by fr_omega)
     (by unfold Apart; fr_omega)
     (by rw [rd_of_frame G2 (fun k hk => by fr_omega), rd_of_frame G2 (fun k hk => by fr_omega)]; exact ⟨hm1, hm3⟩)
-    (fun _ _ => trivial)
+    (harmless_at hMA.1 hMA.2 (by omega) (by omega) (by omega) fun x h1 h2 =>
+      G2 x ⟨Or.inr (by omega), by fr_omega, by fr_omega⟩)
     htA
   obtain ⟨ac1, ac2, ac3, -, ab1, ab2, ab3, -, F3⟩ := TA
   have s2M : (s2.stackSp - 448).toNat + 448 = s2.stackSp.toNat := by
@@ -243,7 +247,8 @@ theorem withdraw_ok {a0 : AccountView} {progId ixPtr ixLen : UInt64} {s s' : Svm
     (key_of_frame G3 fun k hk => by fr_omega)
     (by unfold Apart; fr_omega)
     (by rw [rd_of_frame G3 (fun k hk => by fr_omega), rd_of_frame G3 (fun k hk => by fr_omega)]; exact ⟨hm2, hm4⟩)
-    (fun _ _ => trivial)
+    (harmless_at hMB.1 hMB.2 (by omega) (by omega) (by omega) fun x h1 h2 =>
+      G3 x ⟨Or.inr (by omega), by fr_omega, by fr_omega, by fr_omega, by fr_omega⟩)
     htB
   obtain ⟨bc1', bc2', bc3', -, bb1', bb2', bb3', -, F4⟩ := TB
   have s3M : (s3.stackSp - 448).toNat + 448 = s3.stackSp.toNat := by
@@ -352,9 +357,10 @@ def TailDone (s s' : SvmState) (l : Liquidity) (amtA amtB mintAmt nA nB nS : UIn
 set_option maxHeartbeats 8000000 in
 theorem depositTail_ok {s S s' : SvmState} {l : Liquidity} {progA0 progB0 : AccountView}
     {amtA amtB mintAmt nA nB nS : UInt64} {decA decB bump : UInt8} {u : Unit}
-    (hT1 : TransferCheckedSpec s.cpiHandler tokenProgramKey) (hT2 : TransferCheckedSpec s.cpiHandler token2022Key)
+    (hT1 : TransferCheckedSpecFor MintHarmless s.cpiHandler tokenProgramKey)
+    (hT2 : TransferCheckedSpecFor MintHarmless s.cpiHandler token2022Key)
     (hM : MintToSpec s.cpiHandler tokenProgramKey)
-    (hl : LiqLayout s l progA0 progB0)
+    (hl : LiqLayout s l progA0 progB0) (hMA : MintOk s l.mintA l.mintB) (hMB : MintOk s l.mintB l.vaultA)
     (htok : key s (l.tokenProg + 8) = tokenProgramKey)
     (hkA : key s (l.progA + 8) = tokenProgramKey ∨ key s (l.progA + 8) = token2022Key)
     (hkB : key s (l.progB + 8) = tokenProgramKey ∨ key s (l.progB + 8) = token2022Key)
@@ -382,7 +388,7 @@ theorem depositTail_ok {s S s' : SvmState} {l : Liquidity} {progA0 progB0 : Acco
   have hqB : l.tokenProg.toNat ≤ l.progB.toNat := by rcases hpb with e | e | e <;> rw [e] <;> omega
   have hT : ∀ t : SvmState, t.cpiHandler = s.cpiHandler → ∀ p : AccountView,
       (key s (p + 8) = tokenProgramKey ∨ key s (p + 8) = token2022Key) →
-      TransferCheckedSpec t.cpiHandler (key s (p + 8)) := by
+      TransferCheckedSpecFor MintHarmless t.cpiHandler (key s (p + 8)) := by
     intro t ht p hp; rw [ht]; rcases hp with e | e <;> rw [e] <;> assumption
   unfold depositTail at h
   obtain ⟨_, s1, htA, h⟩ := bind_ok h
@@ -397,7 +403,7 @@ theorem depositTail_ok {s S s' : SvmState} {l : Liquidity} {progA0 progB0 : Acco
     (key_of_frame F0 fun k hk => by fr_omega)
     (by unfold Apart; fr_omega)
     (by rw [rd_of_frame F0 (fun k hk => by fr_omega), rd_of_frame F0 (fun k hk => by fr_omega)]; exact ⟨hm3, hm1⟩)
-    (fun _ _ => trivial)
+    (harmless_at hMA.1 hMA.2 (by omega) (by omega) (by omega) fun x h1 h2 => F0 x (Or.inr (by omega)))
     htA
   obtain ⟨-, -, -, -, ab1, ab2, ab3, -, F1⟩ := TA
   have SN : (S.stackSp - 376).toNat + 376 = S.stackSp.toNat := by
@@ -415,7 +421,8 @@ theorem depositTail_ok {s S s' : SvmState} {l : Liquidity} {progA0 progB0 : Acco
     (key_of_frame G1 fun k hk => by fr_omega)
     (by unfold Apart; fr_omega)
     (by rw [rd_of_frame G1 (fun k hk => by fr_omega), rd_of_frame G1 (fun k hk => by fr_omega)]; exact ⟨hm4, hm2⟩)
-    (fun _ _ => trivial)
+    (harmless_at hMB.1 hMB.2 (by omega) (by omega) (by omega) fun x h1 h2 =>
+      G1 x ⟨Or.inr (by omega), by fr_omega, by fr_omega⟩)
     htB
   obtain ⟨-, -, -, -, bb1, bb2, bb3, -, F2⟩ := TB
   have s1M : (s1.stackSp - 376).toNat + 376 = s1.stackSp.toNat := by
@@ -571,21 +578,23 @@ def DepositDone (s s' : SvmState) (l : Liquidity) (ixPtr : UInt64) : Prop :=
     TailDone s s' l payA payB shares newA newB newSupply bump)
 
 theorem deposit_ok {a0 : AccountView} {progId ixPtr ixLen : UInt64} {s s' : SvmState} {u : Unit}
-    (hT1 : TransferCheckedSpec s.cpiHandler tokenProgramKey) (hT2 : TransferCheckedSpec s.cpiHandler token2022Key)
+    (hT1 : TransferCheckedSpecFor MintHarmless s.cpiHandler tokenProgramKey)
+    (hT2 : TransferCheckedSpecFor MintHarmless s.cpiHandler token2022Key)
     (hM : MintToSpec s.cpiHandler tokenProgramKey)
     (h : deposit a0 progId ixPtr ixLen s = .ok u s') :
     ∃ (l : Liquidity) (progA0 progB0 : AccountView), l.user = a0 ∧ s.readU8 (a0 + 1) ≠ 0 ∧
       key s (l.pool + 40) = key s progId ∧
       key s (l.pool + 88 + offVaultA) = key s (l.vaultA + 8) ∧ key s (l.pool + 88 + offVaultB) = key s (l.vaultB + 8) ∧
       key s (l.pool + 88 + offLpMint) = key s (l.lpMint + 8) ∧ key s (l.pool + 88 + offAuth) = key s (l.auth + 8) ∧
-      (LiqLayout s l progA0 progB0 → DepositDone s s' l ixPtr) := by
+      (LiqLayout s l progA0 progB0 → MintOk s l.mintA l.mintB → MintOk s l.mintB l.vaultA →
+        DepositDone s s' l ixPtr) := by
   unfold deposit at h
   obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨-, hs⟩ := require_ok h1; rw [hs] at h
   obtain ⟨l, s1, h1, h⟩ := bind_ok h
   obtain ⟨hs, hu, hsig, hown, htok, rAuth, rMA, rMB, rVA, rVB, rLp, hkA, hkB, progA0, progB0, hpa, hpb⟩ :=
     liquidityAccounts_ok h1
   rw [hs] at h
-  refine ⟨l, progA0, progB0, hu, hu ▸ hsig, hown, rVA, rVB, rLp, rAuth, fun hl => ?_⟩
+  refine ⟨l, progA0, progB0, hu, hu ▸ hsig, hown, rVA, rVB, rLp, rAuth, fun hl hMA hMB => ?_⟩
   have h := load64_ok h
   have h := load64_ok h
   have h := load64_ok h
@@ -613,7 +622,7 @@ theorem deposit_ok {a0 : AccountView} {progId ixPtr ixLen : UInt64} {s s' : SvmS
     obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hmin, hs⟩ := require_ok h1; rw [hs] at h
     left
     refine ⟨by simpa using hz, by simpa using hlk, by simpa using hmin, ?_⟩
-    exact depositTail_ok (S := s) hT1 hT2 hM hl htok hkA hkB hpa hpb rfl (by omega) (Nat.le_refl _) (fun _ _ => rfl) h
+    exact depositTail_ok (S := s) hT1 hT2 hM hl hMA hMB htok hkA hkB hpa hpb rfl (by omega) (Nat.le_refl _) (fun _ _ => rfl) h
   · -- any later one
     rename_i hz
     obtain ⟨⟨shares, payA, payB, nA, nB, nS⟩, s1, hds, h⟩ := bind_ok h
@@ -623,12 +632,13 @@ theorem deposit_ok {a0 : AccountView} {progId ixPtr ixLen : UInt64} {s s' : SvmS
       AmmProofs.depositStep_ok _ _ _ _ _ _ s s1 shares payA payB nA nB nS hsp32 hds
     right
     exact ⟨by simpa using hz, shares, payA, payB, nA, nB, nS, e1, e2, e3, e4, e5, e6, e7, e8, e9, e10, e11,
-      depositTail_ok hT1 hT2 hM hl htok hkA hkB hpa hpb F1h F1lo F1hi F1 h⟩
+      depositTail_ok hT1 hT2 hM hl hMA hMB htok hkA hkB hpa hpb F1h F1lo F1hi F1 h⟩
 
 /-- The deployed program's entrypoint: a successful run whose instruction is byte 1 parsed its input without
 changing anything, and then did what `deposit_ok` says. -/
 theorem entrypoint_deposit {input : Ptr} {s s' : SvmState} {u : Unit}
-    (hT1 : TransferCheckedSpec s.cpiHandler tokenProgramKey) (hT2 : TransferCheckedSpec s.cpiHandler token2022Key)
+    (hT1 : TransferCheckedSpecFor MintHarmless s.cpiHandler tokenProgramKey)
+    (hT2 : TransferCheckedSpecFor MintHarmless s.cpiHandler token2022Key)
     (hM : MintToSpec s.cpiHandler tokenProgramKey)
     (h : entrypoint input s = .ok u s') :
     ∃ n a0 ix progId, Input.parseIxOnly input s = .ok (n, a0, ix, progId) s ∧
@@ -637,7 +647,8 @@ theorem entrypoint_deposit {input : Ptr} {s s' : SvmState} {u : Unit}
           key s (l.pool + 40) = key s progId ∧
           key s (l.pool + 88 + offVaultA) = key s (l.vaultA + 8) ∧ key s (l.pool + 88 + offVaultB) = key s (l.vaultB + 8) ∧
           key s (l.pool + 88 + offLpMint) = key s (l.lpMint + 8) ∧ key s (l.pool + 88 + offAuth) = key s (l.auth + 8) ∧
-          (LiqLayout s l progA0 progB0 → DepositDone s s' l ix.ptr)) := by
+          (LiqLayout s l progA0 progB0 → MintOk s l.mintA l.mintB → MintOk s l.mintB l.vaultA →
+            DepositDone s s' l ix.ptr)) := by
   unfold entrypoint at h
   obtain ⟨⟨n, a0, ix, progId⟩, s1, h1, h2⟩ := bind_ok h
   have hs := parseIxOnly_ok h1; rw [hs] at h1 h2
@@ -655,7 +666,8 @@ theorem entrypoint_deposit {input : Ptr} {s s' : SvmState} {u : Unit}
 /-- The deployed program's entrypoint: a successful run whose instruction is byte 3 parsed its input without
 changing anything, and then did what `withdraw_ok` says. -/
 theorem entrypoint_withdraw {input : Ptr} {s s' : SvmState} {u : Unit}
-    (hT1 : TransferCheckedSpec s.cpiHandler tokenProgramKey) (hT2 : TransferCheckedSpec s.cpiHandler token2022Key)
+    (hT1 : TransferCheckedSpecFor MintHarmless s.cpiHandler tokenProgramKey)
+    (hT2 : TransferCheckedSpecFor MintHarmless s.cpiHandler token2022Key)
     (hB : BurnSpec s.cpiHandler tokenProgramKey)
     (h : entrypoint input s = .ok u s') :
     ∃ n a0 ix progId, Input.parseIxOnly input s = .ok (n, a0, ix, progId) s ∧
@@ -663,7 +675,8 @@ theorem entrypoint_withdraw {input : Ptr} {s s' : SvmState} {u : Unit}
         ∃ (l : Liquidity) (progA0 progB0 : AccountView), l.user = a0 ∧ key s (l.pool + 40) = key s progId ∧
           key s (l.pool + 88 + offVaultA) = key s (l.vaultA + 8) ∧ key s (l.pool + 88 + offVaultB) = key s (l.vaultB + 8) ∧
           key s (l.pool + 88 + offLpMint) = key s (l.lpMint + 8) ∧ key s (l.pool + 88 + offAuth) = key s (l.auth + 8) ∧
-          (LiqLayout s l progA0 progB0 → WithdrawDone s s' l ix.ptr)) := by
+          (LiqLayout s l progA0 progB0 → MintOk s l.mintA l.mintB → MintOk s l.mintB l.vaultA →
+            WithdrawDone s s' l ix.ptr)) := by
   unfold entrypoint at h
   obtain ⟨⟨n, a0, ix, progId⟩, s1, h1, h2⟩ := bind_ok h
   have hs := parseIxOnly_ok h1; rw [hs] at h1 h2

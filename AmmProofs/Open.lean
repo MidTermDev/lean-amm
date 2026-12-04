@@ -1,4 +1,5 @@
 import AmmProofs.Liquidity
+import AmmProofs.Extensions
 
 /-!
 # Opening a pool on the live AMM, proven
@@ -100,7 +101,9 @@ def OpenLayout (s : SvmState) (pool auth mintA mintB vaultA vaultB lpMint sysPro
   (∀ a ∈ [pool, auth, mintA, mintB, vaultA, vaultB, lpMint, sysProg, tokenProg, progA0, progB0],
     AboveStack s.stackSp a) ∧
   Spaced ([pool, auth, mintA, mintB, vaultA, vaultB] ++ (if withLp then [lpMint] else []) ++
-    [sysProg, tokenProg, progA0]) ∧ progA0.toNat + 8 ≤ progB0.toNat
+    [sysProg, tokenProg, progA0]) ∧ progA0.toNat + 8 ≤ progB0.toNat ∧
+  (mintA + 88).toNat + (s.readU64 (mintA + 80)).toNat ≤ mintB.toNat ∧
+  (mintB + 88).toNat + (s.readU64 (mintB + 80)).toNat ≤ vaultA.toNat
 
 /-- What a successful opening checked and wrote, from the state `s` it began in: see `openPool_ok`. -/
 def OpenDone (s s' : SvmState)
@@ -137,7 +140,9 @@ def OpenDone (s s' : SvmState)
   -- and nothing else
   (∀ x : UInt64, x.toNat + 200 < s.stackSp.toNat ∨ s.stackSp.toNat ≤ x.toNat →
     x.toNat < pool.toNat + 88 ∨ pool.toNat + 296 ≤ x.toNat → s'.mem x = s.mem x) ∧
-  s'.stackSp = s.stackSp - 200 ∧ s'.cpiHandler = s.cpiHandler
+  s'.stackSp = s.stackSp - 200 ∧ s'.cpiHandler = s.cpiHandler ∧
+  -- the mints: only harmless extensions
+  MintOk s mintA mintB ∧ MintOk s mintB vaultA
 
 set_option maxHeartbeats 8000000 in
 set_option linter.unusedSimpArgs false in
@@ -193,8 +198,10 @@ theorem openCore_ok_lp {pool : AccountView} {progId ixPtr : UInt64} {s s' : SvmS
   simp only [SvmStep.ok.injEq] at h1; obtain ⟨rfl, hs⟩ := h1; rw [← hs] at h
   obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hauthNS, hs⟩ := require_ok h1; rw [hs] at h
   obtain ⟨_, s1, hal, h⟩ := bind_ok h
-  obtain ⟨decA, s2, h1, h⟩ := bind_ok h; obtain ⟨hs, hdA⟩ := checkMint_ok h1; rw [hs] at h
-  obtain ⟨decB, s2, h1, h⟩ := bind_ok h; obtain ⟨hs, hdB⟩ := checkMint_ok h1; rw [hs] at h
+  obtain ⟨decA, s2, h1, h⟩ := bind_ok h; have hHA := checkMint_harmless h1
+  obtain ⟨hs, hdA⟩ := checkMint_ok h1; rw [hs] at h
+  obtain ⟨decB, s2, h1, h⟩ := bind_ok h; have hHB := checkMint_harmless h1
+  obtain ⟨hs, hdB⟩ := checkMint_ok h1; rw [hs] at h
   obtain ⟨_, s2, h1, h⟩ := bind_ok h; obtain ⟨hs, cA1, cA2, cA3, cA4⟩ := checkVault_ok h1; rw [hs] at h
   obtain ⟨_, s2, h1, h⟩ := bind_ok h; obtain ⟨hs, cB1, cB2, cB3, cB4⟩ := checkVault_ok h1; rw [hs] at h
   obtain ⟨_, s2, h1, h⟩ := bind_ok h
@@ -203,7 +210,7 @@ theorem openCore_ok_lp {pool : AccountView} {progId ixPtr : UInt64} {s s' : SvmS
     ?_, ?_, fun hl => ?_⟩
   · rcases hpa with e | e | ⟨e, -⟩ <;> simp [e]
   · rcases hpb with e | e | ⟨e, -⟩ <;> simp [e]
-  obtain ⟨hsp, hab, hspc, hB0⟩ := hl
+  obtain ⟨hsp, hab, hspc, hB0, hfA, hfB⟩ := hl
   simp only [List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq] at hab
   obtain ⟨Ap, Aa, AmA, AmB, AvA, AvB, Alp, Asy, Atp, ApA0, ApB0⟩ := hab
   simp only [ite_true, List.cons_append, List.nil_append, List.singleton_append, Spaced] at hspc
@@ -304,11 +311,17 @@ theorem openCore_ok_lp {pool : AccountView} {progId ixPtr : UInt64} {s s' : SvmS
     fun cs pid hA hcs => Apda cs pid hA (fun c => hcs c (by simpa using hauthNS)),
     (by simp (disch := frame_disch) only [readU64_writeU64_same, rd_w64_off, rd_w8_off, m_w64_off, m_w8_off, mem_writeU8_self]), (by simp (disch := frame_disch) only [readU64_writeU64_same, rd_w64_off, rd_w8_off, m_w64_off, m_w8_off, mem_writeU8_self, SvmState.readU8]), by rw [← hdA]; exact (by simp (disch := frame_disch) only [readU64_writeU64_same, rd_w64_off, rd_w8_off, m_w64_off, m_w8_off, mem_writeU8_self]), by rw [← hdB]; exact (by simp (disch := frame_disch) only [readU64_writeU64_same, rd_w64_off, rd_w8_off, m_w64_off, m_w8_off, mem_writeU8_self]), (by simp (disch := frame_disch) only [readU64_writeU64_same, rd_w64_off, rd_w8_off, m_w64_off, m_w8_off, mem_writeU8_self]), (by simp (disch := frame_disch) only [readU64_writeU64_same, rd_w64_off, rd_w8_off, m_w64_off, m_w8_off, mem_writeU8_self]),
     (by rw [← K (mintA + 8) (by fr_omega) (by fr_omega)]; unfold key; simp only [UInt64.add_assoc, UInt64.reduceAdd]; simp (disch := frame_disch) only [readU64_writeU64_same, rd_w64_off, rd_w8_off]), (by rw [← K (mintB + 8) (by fr_omega) (by fr_omega)]; unfold key; simp only [UInt64.add_assoc, UInt64.reduceAdd]; simp (disch := frame_disch) only [readU64_writeU64_same, rd_w64_off, rd_w8_off]), (by rw [← K (vaultA + 8) (by fr_omega) (by fr_omega)]; unfold key; simp only [UInt64.add_assoc, UInt64.reduceAdd]; simp (disch := frame_disch) only [readU64_writeU64_same, rd_w64_off, rd_w8_off]), (by rw [← K (vaultB + 8) (by fr_omega) (by fr_omega)]; unfold key; simp only [UInt64.add_assoc, UInt64.reduceAdd]; simp (disch := frame_disch) only [readU64_writeU64_same, rd_w64_off, rd_w8_off]),
-    fun _ => (by rw [← K (lpMint + 8) (by fr_omega) (by fr_omega)]; unfold key; simp only [UInt64.add_assoc, UInt64.reduceAdd]; simp (disch := frame_disch) only [readU64_writeU64_same, rd_w64_off, rd_w8_off]), (by rw [← K (auth + 8) (by fr_omega) (by fr_omega)]; unfold key; simp only [UInt64.add_assoc, UInt64.reduceAdd]; simp (disch := frame_disch) only [readU64_writeU64_same, rd_w64_off, rd_w8_off]), fun x hx hp => ?_, ?_, ?_⟩
+    fun _ => (by rw [← K (lpMint + 8) (by fr_omega) (by fr_omega)]; unfold key; simp only [UInt64.add_assoc, UInt64.reduceAdd]; simp (disch := frame_disch) only [readU64_writeU64_same, rd_w64_off, rd_w8_off]), (by rw [← K (auth + 8) (by fr_omega) (by fr_omega)]; unfold key; simp only [UInt64.add_assoc, UInt64.reduceAdd]; simp (disch := frame_disch) only [readU64_writeU64_same, rd_w64_off, rd_w8_off]), fun x hx hp => ?_, ?_, ?_, ?_, ?_⟩
   · simp (disch := fr_omega) only [mem_writeU64_outside, mem_writeU8_ne]
     exact Afr x (by fr_omega)
   · simp only [stackSp_writeU64, stackSp_writeU8]; exact Asp
   · simp only [cpiHandler_writeU64, cpiHandler_writeU8]; exact Ah
+  · refine ⟨?_, hfA⟩
+    rw [R (mintA + 80) (by fr_omega) (by fr_omega)] at hHA
+    exact MintHarmless_congr (fun x h1 h2 => (Afr x (Or.inr (by fr_omega))).symm) (by fr_omega) hHA
+  · refine ⟨?_, hfB⟩
+    rw [R (mintB + 80) (by fr_omega) (by fr_omega)] at hHB
+    exact MintHarmless_congr (fun x h1 h2 => (Afr x (Or.inr (by fr_omega))).symm) (by fr_omega) hHB
 
 set_option maxHeartbeats 8000000 in
 set_option linter.unusedSimpArgs false in
@@ -365,15 +378,17 @@ theorem openCore_ok_curve {pool : AccountView} {progId ixPtr : UInt64} {s s' : S
   simp only [SvmStep.ok.injEq] at h1; obtain ⟨rfl, hs⟩ := h1; rw [← hs] at h
   obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hauthNS, hs⟩ := require_ok h1; rw [hs] at h
   obtain ⟨_, s1, hal, h⟩ := bind_ok h
-  obtain ⟨decA, s2, h1, h⟩ := bind_ok h; obtain ⟨hs, hdA⟩ := checkMint_ok h1; rw [hs] at h
-  obtain ⟨decB, s2, h1, h⟩ := bind_ok h; obtain ⟨hs, hdB⟩ := checkMint_ok h1; rw [hs] at h
+  obtain ⟨decA, s2, h1, h⟩ := bind_ok h; have hHA := checkMint_harmless h1
+  obtain ⟨hs, hdA⟩ := checkMint_ok h1; rw [hs] at h
+  obtain ⟨decB, s2, h1, h⟩ := bind_ok h; have hHB := checkMint_harmless h1
+  obtain ⟨hs, hdB⟩ := checkMint_ok h1; rw [hs] at h
   obtain ⟨_, s2, h1, h⟩ := bind_ok h; obtain ⟨hs, cA1, cA2, cA3, cA4⟩ := checkVault_ok h1; rw [hs] at h
   obtain ⟨_, s2, h1, h⟩ := bind_ok h; obtain ⟨hs, cB1, cB2, cB3, cB4⟩ := checkVault_ok h1; rw [hs] at h
   refine ⟨auth, mintA, mintB, vaultA, vaultB, vaultB, sysProg, tokenProg, progA, progB, progA0, progB0,
     ?_, ?_, rfl, fun hl => ?_⟩
   · rcases hpa with e | e | ⟨e, -⟩ <;> simp [e]
   · rcases hpb with e | e | ⟨e, -⟩ <;> simp [e]
-  obtain ⟨hsp, hab, hspc, hB0⟩ := hl
+  obtain ⟨hsp, hab, hspc, hB0, hfA, hfB⟩ := hl
   simp only [List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq] at hab
   obtain ⟨Ap, Aa, AmA, AmB, AvA, AvB, Alp, Asy, Atp, ApA0, ApB0⟩ := hab
   simp only [Bool.false_eq_true, ite_false, List.cons_append, List.nil_append, List.append_nil, Spaced] at hspc
@@ -467,11 +482,17 @@ theorem openCore_ok_curve {pool : AccountView} {progId ixPtr : UInt64} {s s' : S
     fun cs pid hA hcs => Apda cs pid hA (fun c => hcs c (by simpa using hauthNS)),
     (by simp (disch := frame_disch) only [readU64_writeU64_same, rd_w64_off, rd_w8_off, m_w64_off, m_w8_off, mem_writeU8_self]), (by simp (disch := frame_disch) only [readU64_writeU64_same, rd_w64_off, rd_w8_off, m_w64_off, m_w8_off, mem_writeU8_self, SvmState.readU8]), by rw [← hdA]; exact (by simp (disch := frame_disch) only [readU64_writeU64_same, rd_w64_off, rd_w8_off, m_w64_off, m_w8_off, mem_writeU8_self]), by rw [← hdB]; exact (by simp (disch := frame_disch) only [readU64_writeU64_same, rd_w64_off, rd_w8_off, m_w64_off, m_w8_off, mem_writeU8_self]), (by simp (disch := frame_disch) only [readU64_writeU64_same, rd_w64_off, rd_w8_off, m_w64_off, m_w8_off, mem_writeU8_self]), (by simp (disch := frame_disch) only [readU64_writeU64_same, rd_w64_off, rd_w8_off, m_w64_off, m_w8_off, mem_writeU8_self]),
     (by rw [← K (mintA + 8) (by fr_omega) (by fr_omega)]; unfold key; simp only [UInt64.add_assoc, UInt64.reduceAdd]; simp (disch := frame_disch) only [readU64_writeU64_same, rd_w64_off, rd_w8_off]), (by rw [← K (mintB + 8) (by fr_omega) (by fr_omega)]; unfold key; simp only [UInt64.add_assoc, UInt64.reduceAdd]; simp (disch := frame_disch) only [readU64_writeU64_same, rd_w64_off, rd_w8_off]), (by rw [← K (vaultA + 8) (by fr_omega) (by fr_omega)]; unfold key; simp only [UInt64.add_assoc, UInt64.reduceAdd]; simp (disch := frame_disch) only [readU64_writeU64_same, rd_w64_off, rd_w8_off]), (by rw [← K (vaultB + 8) (by fr_omega) (by fr_omega)]; unfold key; simp only [UInt64.add_assoc, UInt64.reduceAdd]; simp (disch := frame_disch) only [readU64_writeU64_same, rd_w64_off, rd_w8_off]),
-    fun e => absurd e (by decide), (by rw [← K (auth + 8) (by fr_omega) (by fr_omega)]; unfold key; simp only [UInt64.add_assoc, UInt64.reduceAdd]; simp (disch := frame_disch) only [readU64_writeU64_same, rd_w64_off, rd_w8_off]), fun x hx hp => ?_, ?_, ?_⟩
+    fun e => absurd e (by decide), (by rw [← K (auth + 8) (by fr_omega) (by fr_omega)]; unfold key; simp only [UInt64.add_assoc, UInt64.reduceAdd]; simp (disch := frame_disch) only [readU64_writeU64_same, rd_w64_off, rd_w8_off]), fun x hx hp => ?_, ?_, ?_, ?_, ?_⟩
   · simp (disch := fr_omega) only [mem_writeU64_outside, mem_writeU8_ne]
     exact Afr x (by fr_omega)
   · simp only [stackSp_writeU64, stackSp_writeU8]; exact Asp
   · simp only [cpiHandler_writeU64, cpiHandler_writeU8]; exact Ah
+  · refine ⟨?_, hfA⟩
+    rw [R (mintA + 80) (by fr_omega) (by fr_omega)] at hHA
+    exact MintHarmless_congr (fun x h1 h2 => (Afr x (Or.inr (by fr_omega))).symm) (by fr_omega) hHA
+  · refine ⟨?_, hfB⟩
+    rw [R (mintB + 80) (by fr_omega) (by fr_omega)] at hHB
+    exact MintHarmless_congr (fun x h1 h2 => (Afr x (Or.inr (by fr_omega))).symm) (by fr_omega) hHB
 
 theorem openPool_ok {a0 : AccountView} {progId ixPtr ixLen : UInt64} {s s' : SvmState} {u : Unit}
     (hA0 : AllocateZeroSpec s.cpiHandler) (h : openPool a0 progId ixPtr ixLen s = .ok u s') :
@@ -521,7 +542,8 @@ def CurveDone (s s' : SvmState) (pool auth mintA mintB vaultA vaultB sysProg tok
 set_option maxHeartbeats 4000000 in
 theorem openCurve_ok {a0 : AccountView} {progId ixPtr ixLen : UInt64} {s s' : SvmState} {u : Unit}
     (hA0 : AllocateZeroSpec s.cpiHandler)
-    (hT1 : TransferCheckedSpec s.cpiHandler tokenProgramKey) (hT2 : TransferCheckedSpec s.cpiHandler token2022Key)
+    (hT1 : TransferCheckedSpecFor MintHarmless s.cpiHandler tokenProgramKey)
+    (hT2 : TransferCheckedSpecFor MintHarmless s.cpiHandler token2022Key)
     (h : openCurve a0 progId ixPtr ixLen s = .ok u s') :
     ∃ auth mintA mintB vaultA vaultB sysProg tokenProg progA progB progA0 progB0 creator creatorA : AccountView,
       (progA = tokenProg ∨ progA = progA0) ∧ (progB = tokenProg ∨ progB = progA ∨ progB = progB0) ∧
@@ -556,8 +578,8 @@ theorem openCurve_ok {a0 : AccountView} {progId ixPtr ixLen : UInt64} {s s' : Sv
   subst last mA vA pA au
   have hod' := hod
   obtain ⟨-, -, -, -, -, kA, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, ofr,
-    osp, oh⟩ := hod'
-  obtain ⟨hsp, hab, hspc, hB0⟩ := hol
+    osp, oh, hMA, -⟩ := hod'
+  obtain ⟨hsp, hab, hspc, hB0, hfA, hfB⟩ := hol
   simp only [List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq] at hab
   obtain ⟨Ap, Aa, AmA, AmB, AvA, AvB, -, Asy, Atp, ApA0, ApB0⟩ := hab
   simp only [Bool.false_eq_true, ite_false, List.cons_append, List.nil_append, List.append_nil, Spaced] at hspc
@@ -576,7 +598,7 @@ theorem openCurve_ok {a0 : AccountView} {progId ixPtr ixLen : UInt64} {s s' : Sv
   -- the opening's frame, as a predicate
   have F1 : ∀ x : UInt64, (x.toNat + 200 < s.stackSp.toNat ∨ s.stackSp.toNat ≤ x.toNat) ∧
       (x.toNat < a0.toNat + 88 ∨ a0.toNat + 296 ≤ x.toNat) → s1.mem x = s.mem x := fun x ⟨h1, h2⟩ => ofr x h1 h2
-  have hT : TransferCheckedSpec s1.cpiHandler (key s (progA + 8)) := by
+  have hT : TransferCheckedSpecFor MintHarmless s1.cpiHandler (key s (progA + 8)) := by
     rw [oh]; rcases kA with e | e <;> rw [e] <;> assumption
   have s1A : ∀ a : AccountView, AboveStack s.stackSp a → AboveStack s1.stackSp a := fun a ha => ha.mono (by omega)
   obtain ⟨T1, T1sp, -⟩ := Kit.tokenTransferChecked_ok (K := key s (progA + 8)) (by omega)
@@ -584,7 +606,7 @@ theorem openCurve_ok {a0 : AccountView} {progId ixPtr ixLen : UInt64} {s s' : Sv
     (key_of_frame F1 fun k hk => by fr_omega)
     (by unfold Apart; fr_omega)
     (by rw [rd_of_frame F1 (fun k hk => by fr_omega), rd_of_frame F1 (fun k hk => by fr_omega)]; exact ⟨hmc, hmv⟩)
-    (fun _ _ => trivial)
+    (harmless_at hMA.1 hMA.2 (by omega) (by omega) (by omega) fun x h1 h2 => F1 x ⟨Or.inr (by omega), by omega⟩)
     ht
   obtain ⟨-, -, tc3, -, tb1, tb2, tb3, -, F2⟩ := T1
   have s1M : (s1.stackSp - 376).toNat + 376 = s1.stackSp.toNat := by
@@ -650,7 +672,8 @@ theorem entrypoint_openPool {input : Ptr} {s s' : SvmState} {u : Unit}
 changing anything, and then did what `openCurve_ok` says. -/
 theorem entrypoint_openCurve {input : Ptr} {s s' : SvmState} {u : Unit}
     (hA0 : AllocateZeroSpec s.cpiHandler)
-    (hT1 : TransferCheckedSpec s.cpiHandler tokenProgramKey) (hT2 : TransferCheckedSpec s.cpiHandler token2022Key)
+    (hT1 : TransferCheckedSpecFor MintHarmless s.cpiHandler tokenProgramKey)
+    (hT2 : TransferCheckedSpecFor MintHarmless s.cpiHandler token2022Key)
     (h : entrypoint input s = .ok u s') :
     ∃ n a0 ix progId, Input.parseIxOnly input s = .ok (n, a0, ix, progId) s ∧
       (s.readU8 ix.ptr = 4 →

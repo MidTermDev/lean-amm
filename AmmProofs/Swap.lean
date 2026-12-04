@@ -1,4 +1,4 @@
-import AmmProofs.Checks
+import AmmProofs.Extensions
 
 /-!
 # A swap on the live AMM: fund safety, proven
@@ -22,9 +22,10 @@ in and out, the input token program, the next slot) and, given where the loader 
   address `["auth", pool key, bump]` derives with the program's id;
 * no other byte of memory changed but the four balances, the pool's two counts and 840 bytes of stack.
 
-Assumed: `TransferCheckedSpec` for SPL Token and for Token-2022 (the swap accepts either; the spec models the
-transfer of a base token account, which is what a pool's mints allow: `checkMint` refuses transfer fees, hooks
-and the like when a pool opens), and `AgaveSigners` for the authority part; the layout (accounts above the
+Assumed: `TransferCheckedSpecFor MintHarmless` for SPL Token and for Token-2022 (the swap accepts either; the
+spec is asked only of mints whose extensions are all in the program's whitelist, see `AmmProofs.Extensions`),
+that the pool's two mints are such mints (`MintOk`, as `checkMint` checked when the pool opened), and
+`AgaveSigners` for the authority part; the layout (accounts above the
 stack and 10,336 bytes apart in order, as the loader lays them out; the token accounts' data within 10 MiB).
 `entrypoint_swap` lifts it to the program's entrypoint.
 -/
@@ -122,10 +123,12 @@ def SwapDone (s s' : SvmState) (user pool auth vaultIn vaultOut userIn userOut :
 
 set_option maxHeartbeats 4000000 in
 theorem swap_ok {a0 : AccountView} {progId ixPtr ixLen : UInt64} {s s' : SvmState} {u : Unit}
-    (hT1 : TransferCheckedSpec s.cpiHandler tokenProgramKey) (hT2 : TransferCheckedSpec s.cpiHandler token2022Key)
+    (hT1 : TransferCheckedSpecFor MintHarmless s.cpiHandler tokenProgramKey)
+    (hT2 : TransferCheckedSpecFor MintHarmless s.cpiHandler token2022Key)
     (h : swap a0 progId ixPtr ixLen s = .ok u s') :
     ∃ pool auth mintIn mintOut vaultIn vaultOut userIn userOut progIn progOut0 : AccountView,
       SwapLayout s a0 pool auth mintIn mintOut vaultIn vaultOut userIn userOut progIn progOut0 →
+      MintOk s mintIn mintOut → MintOk s mintOut vaultIn →
       SwapDone s s' a0 pool auth vaultIn vaultOut userIn userOut progId ixPtr := by
   unfold swap at h
   dsimp only at h
@@ -174,7 +177,7 @@ theorem swap_ok {a0 : AccountView} {progId ixPtr ixLen : UInt64} {s s' : SvmStat
   obtain ⟨_, s2, ht1, h⟩ := bind_ok h
   obtain ⟨_, s3, ht2, h⟩ := bind_ok h
   obtain ⟨_, s4, hw1, h⟩ := bind_ok h
-  refine ⟨pool, auth, mintIn, mintOut, vaultIn, vaultOut, userIn, userOut, progIn, progOut0, fun hl => ?_⟩
+  refine ⟨pool, auth, mintIn, mintOut, vaultIn, vaultOut, userIn, userOut, progIn, progOut0, fun hl hMI hMO => ?_⟩
   obtain ⟨hsp, hab, hspc, hm1, hm2, hm3, hm4⟩ := hl
   simp only [List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq] at hab
   obtain ⟨Au, Ap, Aa, Ami, Amo, Avi, Avo, Aui, Auo, Api, Apz⟩ := hab
@@ -189,7 +192,7 @@ theorem swap_ok {a0 : AccountView} {progId ixPtr ixLen : UInt64} {s s' : SvmStat
   -- the two token programs are SPL Token or Token-2022, for which the spec is assumed
   have hT : ∀ t : SvmState, t.cpiHandler = s.cpiHandler → ∀ p : AccountView,
       (key s (p + 8) = tokenProgramKey ∨ key s (p + 8) = token2022Key) →
-      TransferCheckedSpec t.cpiHandler (key s (p + 8)) := by
+      TransferCheckedSpecFor MintHarmless t.cpiHandler (key s (p + 8)) := by
     intro t ht p hp; rw [ht]; rcases hp with e | e <;> rw [e] <;> assumption
   -- the deposit into the vault, from the state the arithmetic left
   have s1A : ∀ a : AccountView, AboveStack s.stackSp a → AboveStack s1.stackSp a := fun a ha => ha.mono F1hi
@@ -198,7 +201,7 @@ theorem swap_ok {a0 : AccountView} {progId ixPtr ixLen : UInt64} {s s' : SvmStat
     (key_of_frame F1 fun k hk => by fr_omega)
     (by unfold Apart; fr_omega)
     (by rw [rd_of_frame F1 (fun k hk => by fr_omega), rd_of_frame F1 (fun k hk => by fr_omega)]; exact ⟨hm1, hm2⟩)
-    (fun _ _ => trivial)
+    (harmless_at hMI.1 hMI.2 (by omega) (by omega) (by omega) fun x h1 h2 => F1 x (Or.inr (by omega)))
     ht1
   obtain ⟨c1a, c1b, c1c, c1d, b1a, b1b, b1c, b1d, F2⟩ := T1
   have s1N : (s1.stackSp - 376).toNat + 376 = s1.stackSp.toNat := by
@@ -226,7 +229,8 @@ theorem swap_ok {a0 : AccountView} {progId ixPtr ixLen : UInt64} {s s' : SvmStat
     (key_of_frame G2 fun k hk => by fr_omega)
     (by unfold Apart; fr_omega)
     (by rw [rd_of_frame G2 (fun k hk => by fr_omega), rd_of_frame G2 (fun k hk => by fr_omega)]; exact ⟨hm3, hm4⟩)
-    (fun _ _ => trivial)
+    (harmless_at hMO.1 hMO.2 (by omega) (by omega) (by omega) fun x h1 h2 =>
+      G2 x ⟨Or.inr (by omega), by fr_omega, by fr_omega⟩)
     ht2
   obtain ⟨c2a, c2b, c2c, c2d, b2a, b2b, b2c, b2d, F3⟩ := T2
   have s2M : (s2.stackSp - 448).toNat + 448 = s2.stackSp.toNat := by
@@ -340,12 +344,14 @@ theorem parseIxOnly_ok {input : Ptr} {s s' : SvmState} {r : UInt64 × AccountVie
 /-- The deployed program's entrypoint: a successful run whose instruction is a swap (byte 2) parsed its input
 without changing anything, and then did what `swap_ok` says, for the accounts the instruction names. -/
 theorem entrypoint_swap {input : Ptr} {s s' : SvmState} {u : Unit}
-    (hT1 : TransferCheckedSpec s.cpiHandler tokenProgramKey) (hT2 : TransferCheckedSpec s.cpiHandler token2022Key)
+    (hT1 : TransferCheckedSpecFor MintHarmless s.cpiHandler tokenProgramKey)
+    (hT2 : TransferCheckedSpecFor MintHarmless s.cpiHandler token2022Key)
     (h : entrypoint input s = .ok u s') :
     ∃ n a0 ix progId, Input.parseIxOnly input s = .ok (n, a0, ix, progId) s ∧
       (s.readU8 ix.ptr = 2 →
         ∃ pool auth mintIn mintOut vaultIn vaultOut userIn userOut progIn progOut0 : AccountView,
           SwapLayout s a0 pool auth mintIn mintOut vaultIn vaultOut userIn userOut progIn progOut0 →
+          MintOk s mintIn mintOut → MintOk s mintOut vaultIn →
           SwapDone s s' a0 pool auth vaultIn vaultOut userIn userOut progId ix.ptr) := by
   unfold entrypoint at h
   obtain ⟨⟨n, a0, ix, progId⟩, s1, h1, h2⟩ := bind_ok h

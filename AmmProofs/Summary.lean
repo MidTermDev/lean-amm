@@ -27,11 +27,19 @@ and a bounded stretch of stack.
 **What the other programs do.** lean-svm hands every call to another program to a handler about which nothing is
 known; these hypotheses say what the handler does, as Agave and the real programs do:
 
-* `TransferCheckedSpec` (for SPL Token and for Token-2022): a token transfer that succeeds checked that the
-  accounts are of the mint passed, that the source is owned by the authority, the decimals, the balance, and
-  moved exactly the amount between the two balances and nothing else. For Token-2022 this is the base account's
-  transfer; the pool refuses mints with transfer fees, hooks and other extensions that would change that when it
-  opens (`checkMint`), which is argued, not proven, to be enough.
+* `TransferCheckedSpecFor MintHarmless` (for SPL Token and for Token-2022): a token transfer that succeeds, of a
+  mint that is a plain 82-byte mint or a Token-2022 mint whose extensions are all in `LeanAmm.harmless`'s
+  whitelist (mint close authority, confidential transfers, interest-bearing and scaled amounts, metadata,
+  groups and their pointers; `MintHarmless`, `tlvOk`), checked that the accounts are of the mint passed, that
+  the source is owned by the authority, the decimals and the balance, and moved exactly the amount between the
+  two balances and nothing else. It is asked of no other mint.
+* That the pool's mints are such mints when a deposit, swap or withdrawal runs (`MintOk`, a premise of those three
+  statements, which also says the mint's data lies before the next account). This is proven where the program
+  checks it: `checkMint_harmless` (every mint `checkMint` accepts is harmless) at the opening (`OpenDone` and
+  `CurveDone` conclude it, and use it for the curve's transfer) and at the first deposit. That it still holds at
+  a later instruction rests on Token-2022 not letting a mint gain other extensions after it is initialized (a
+  mint with a close authority, closed and re-created, is the case the program's first-deposit re-check addresses):
+  a fact about Token-2022, assumed, not proven here.
 * `MintToSpec`, `BurnSpec` (SPL Token, the LP token): minting and burning check the mint's authority (or the
   account's owner) and move exactly the amount in the supply and the account's balance, nothing else.
 * `AllocateZeroSpec` (the System program): a zero-byte allocation that succeeds changes nothing but the call's
@@ -92,7 +100,8 @@ theorem entrypoint_op {input : Ptr} {s s' : SvmState} {u : Unit} (h : entrypoint
 input without changing anything, and its instruction is an opening, a deposit, a swap, a withdrawal or a curve
 opening, which did exactly what its `…Done` property says, given where the loader put its accounts. -/
 theorem entrypoint_ok {input : Ptr} {s s' : SvmState} {u : Unit}
-    (hT1 : TransferCheckedSpec s.cpiHandler tokenProgramKey) (hT2 : TransferCheckedSpec s.cpiHandler token2022Key)
+    (hT1 : TransferCheckedSpecFor MintHarmless s.cpiHandler tokenProgramKey)
+    (hT2 : TransferCheckedSpecFor MintHarmless s.cpiHandler token2022Key)
     (hM : MintToSpec s.cpiHandler tokenProgramKey) (hB : BurnSpec s.cpiHandler tokenProgramKey)
     (hA0 : AllocateZeroSpec s.cpiHandler)
     (h : entrypoint input s = .ok u s') :
@@ -107,16 +116,19 @@ theorem entrypoint_ok {input : Ptr} {s s' : SvmState} {u : Unit}
           key s (l.pool + 40) = key s progId ∧
           key s (l.pool + 88 + offVaultA) = key s (l.vaultA + 8) ∧ key s (l.pool + 88 + offVaultB) = key s (l.vaultB + 8) ∧
           key s (l.pool + 88 + offLpMint) = key s (l.lpMint + 8) ∧ key s (l.pool + 88 + offAuth) = key s (l.auth + 8) ∧
-          (LiqLayout s l progA0 progB0 → DepositDone s s' l ix.ptr)) ∨
+          (LiqLayout s l progA0 progB0 → MintOk s l.mintA l.mintB → MintOk s l.mintB l.vaultA →
+            DepositDone s s' l ix.ptr)) ∨
       (s.readU8 ix.ptr = 2 ∧
         ∃ pool auth mintIn mintOut vaultIn vaultOut userIn userOut progIn progOut0 : AccountView,
           SwapLayout s a0 pool auth mintIn mintOut vaultIn vaultOut userIn userOut progIn progOut0 →
+          MintOk s mintIn mintOut → MintOk s mintOut vaultIn →
           SwapDone s s' a0 pool auth vaultIn vaultOut userIn userOut progId ix.ptr) ∨
       (s.readU8 ix.ptr = 3 ∧
         ∃ (l : Liquidity) (progA0 progB0 : AccountView), l.user = a0 ∧ key s (l.pool + 40) = key s progId ∧
           key s (l.pool + 88 + offVaultA) = key s (l.vaultA + 8) ∧ key s (l.pool + 88 + offVaultB) = key s (l.vaultB + 8) ∧
           key s (l.pool + 88 + offLpMint) = key s (l.lpMint + 8) ∧ key s (l.pool + 88 + offAuth) = key s (l.auth + 8) ∧
-          (LiqLayout s l progA0 progB0 → WithdrawDone s s' l ix.ptr)) ∨
+          (LiqLayout s l progA0 progB0 → MintOk s l.mintA l.mintB → MintOk s l.mintB l.vaultA →
+            WithdrawDone s s' l ix.ptr)) ∨
       (s.readU8 ix.ptr = 4 ∧
         ∃ auth mintA mintB vaultA vaultB sysProg tokenProg progA progB progA0 progB0 creator creatorA : AccountView,
           (progA = tokenProg ∨ progA = progA0) ∧ (progB = tokenProg ∨ progB = progA ∨ progB = progB0) ∧
