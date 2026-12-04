@@ -15,7 +15,7 @@ import { execFileSync } from "node:child_process";
 const args = Object.fromEntries(process.argv.slice(2).reduce((a, x, i, all) => (x.startsWith("--") ? [...a, [x.slice(2), all[i + 1]]] : a), []));
 const CLI = args.cli || "spl-stake-pool";
 const base = ["--url", args.url || "https://api.mainnet-beta.solana.com", "--keypair", args.staker, "--staker", args.staker, ...(args["fee-payer"] ? ["--fee-payer", args["fee-payer"]] : [])];
-const BUFFER = Number(args.buffer || 0.1);
+const BUFFER = Number(args.buffer || 0.25);
 const MIN_DELEGATION = 1_000_000_000n, STAKE_RENT = 2_282_880n;
 const forList = (x, i, all) => !["--staker", "--fee-payer"].includes(x) && !["--staker", "--fee-payer"].includes(all[i - 1]);
 const run = (...a) => execFileSync(CLI, [...(a[0] === "list" ? base.filter(forList) : base), ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
