@@ -84,4 +84,9 @@ theorem readOnly_rawLoadU8 (p : Ptr) : ReadOnly (rawLoadU8 p) := by intro s a s'
 theorem atomic_rawLoadU64 (p : Ptr) : Atomic (rawLoadU64 p) := Atomic.of_eq_ok fun _ => ⟨_, _, rfl⟩
 theorem readOnly_rawLoadU64 (p : Ptr) : ReadOnly (rawLoadU64 p) := by intro s a s' h; cases h; rfl
 
+/-- Address arithmetic without wrap-around, by `omega` on the numbers the words stand for (kernel-checked,
+where `bv_decide` would add a native-code axiom). -/
+macro "addr_omega" : tactic => `(tactic| (simp only [UInt64.le_iff_toNat_le, UInt64.lt_iff_toNat_lt,
+  UInt64.toNat_add, UInt64.reduceToNat, Nat.reducePow] at * <;> omega))
+
 end Kit

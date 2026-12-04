@@ -38,22 +38,22 @@ theorem copyKey_ok {dst src : Ptr} {s s' : SvmState} {u : Unit} (hb : dst ≤ 0x
     (h : copyKey dst src s = .ok u s') :
     key s' dst = key s src ∧ (∀ x, Outside32 x dst → s'.mem x = s.mem x) ∧ { s' with mem := s.mem } = s := by
   rw [copyKey_eq] at h; cases h
-  have b0 : dst ≤ 0xFFFFFFFFFFFFFFF7 := by bv_decide
-  have b1 : dst + 8 ≤ 0xFFFFFFFFFFFFFFF7 := by bv_decide
-  have b2 : dst + 16 ≤ 0xFFFFFFFFFFFFFFF7 := by bv_decide
-  have b3 : dst + 24 ≤ 0xFFFFFFFFFFFFFFF7 := by bv_decide
-  have d01 : dst + 8 ≤ dst + 8 ∨ dst + 8 + 8 ≤ dst := by bv_decide
-  have d02 : dst + 8 ≤ dst + 16 ∨ dst + 16 + 8 ≤ dst := by bv_decide
-  have d03 : dst + 8 ≤ dst + 24 ∨ dst + 24 + 8 ≤ dst := by bv_decide
-  have d12 : dst + 8 + 8 ≤ dst + 16 ∨ dst + 16 + 8 ≤ dst + 8 := by bv_decide
-  have d13 : dst + 8 + 8 ≤ dst + 24 ∨ dst + 24 + 8 ≤ dst + 8 := by bv_decide
-  have d23 : dst + 16 + 8 ≤ dst + 24 ∨ dst + 24 + 8 ≤ dst + 16 := by bv_decide
-  have d10 : dst + 8 + 8 ≤ dst ∨ dst + 8 ≤ dst + 8 := by bv_decide
-  have d20 : dst + 16 + 8 ≤ dst ∨ dst + 8 ≤ dst + 16 := by bv_decide
-  have d30 : dst + 24 + 8 ≤ dst ∨ dst + 8 ≤ dst + 24 := by bv_decide
-  have d21 : dst + 16 + 8 ≤ dst + 8 ∨ dst + 8 + 8 ≤ dst + 16 := by bv_decide
-  have d31 : dst + 24 + 8 ≤ dst + 8 ∨ dst + 8 + 8 ≤ dst + 24 := by bv_decide
-  have d32 : dst + 24 + 8 ≤ dst + 16 ∨ dst + 16 + 8 ≤ dst + 24 := by bv_decide
+  have b0 : dst ≤ 0xFFFFFFFFFFFFFFF7 := by addr_omega
+  have b1 : dst + 8 ≤ 0xFFFFFFFFFFFFFFF7 := by addr_omega
+  have b2 : dst + 16 ≤ 0xFFFFFFFFFFFFFFF7 := by addr_omega
+  have b3 : dst + 24 ≤ 0xFFFFFFFFFFFFFFF7 := by addr_omega
+  have d01 : dst + 8 ≤ dst + 8 ∨ dst + 8 + 8 ≤ dst := by addr_omega
+  have d02 : dst + 8 ≤ dst + 16 ∨ dst + 16 + 8 ≤ dst := by addr_omega
+  have d03 : dst + 8 ≤ dst + 24 ∨ dst + 24 + 8 ≤ dst := by addr_omega
+  have d12 : dst + 8 + 8 ≤ dst + 16 ∨ dst + 16 + 8 ≤ dst + 8 := by addr_omega
+  have d13 : dst + 8 + 8 ≤ dst + 24 ∨ dst + 24 + 8 ≤ dst + 8 := by addr_omega
+  have d23 : dst + 16 + 8 ≤ dst + 24 ∨ dst + 24 + 8 ≤ dst + 16 := by addr_omega
+  have d10 : dst + 8 + 8 ≤ dst ∨ dst + 8 ≤ dst + 8 := by addr_omega
+  have d20 : dst + 16 + 8 ≤ dst ∨ dst + 8 ≤ dst + 16 := by addr_omega
+  have d30 : dst + 24 + 8 ≤ dst ∨ dst + 8 ≤ dst + 24 := by addr_omega
+  have d21 : dst + 16 + 8 ≤ dst + 8 ∨ dst + 8 + 8 ≤ dst + 16 := by addr_omega
+  have d31 : dst + 24 + 8 ≤ dst + 8 ∨ dst + 8 + 8 ≤ dst + 24 := by addr_omega
+  have d32 : dst + 24 + 8 ≤ dst + 16 ∨ dst + 16 + 8 ≤ dst + 24 := by addr_omega
   refine ⟨?_, fun x hx => ?_, rfl⟩
   · unfold key
     simp only [SvmState.readU64_writeU64_same,
@@ -61,10 +61,10 @@ theorem copyKey_ok {dst src : Ptr} {s s' : SvmState} {u : Unit} (hb : dst ≤ 0x
       SvmState.readU64_writeU64_disjoint _ _ _ _ d30 b3 b0, SvmState.readU64_writeU64_disjoint _ _ _ _ d21 b2 b1,
       SvmState.readU64_writeU64_disjoint _ _ _ _ d31 b3 b1, SvmState.readU64_writeU64_disjoint _ _ _ _ d32 b3 b2]
   · unfold Outside32 at hx
-    have o0 : x < dst ∨ dst + 8 ≤ x := by bv_decide
-    have o1 : x < dst + 8 ∨ dst + 8 + 8 ≤ x := by bv_decide
-    have o2 : x < dst + 16 ∨ dst + 16 + 8 ≤ x := by bv_decide
-    have o3 : x < dst + 24 ∨ dst + 24 + 8 ≤ x := by bv_decide
+    have o0 : x < dst ∨ dst + 8 ≤ x := by addr_omega
+    have o1 : x < dst + 8 ∨ dst + 8 + 8 ≤ x := by addr_omega
+    have o2 : x < dst + 16 ∨ dst + 16 + 8 ≤ x := by addr_omega
+    have o3 : x < dst + 24 ∨ dst + 24 + 8 ≤ x := by addr_omega
     rw [SvmState.mem_writeU64_outside _ _ _ _ b3 o3, SvmState.mem_writeU64_outside _ _ _ _ b2 o2,
       SvmState.mem_writeU64_outside _ _ _ _ b1 o1, SvmState.mem_writeU64_outside _ _ _ _ b0 o0]
 
