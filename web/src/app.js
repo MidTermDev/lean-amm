@@ -255,6 +255,18 @@ function routes(from, to, amount) {
     out.push({ kind: "amm", p, aToB, out: direct.best.out, fee: p.fee, count: direct.count,
       decIn: aToB ? p.decA : p.decB, decOut: aToB ? p.decB : p.decA, progIn: aToB ? p.progA : p.progB, progOut: aToB ? p.progB : p.progA });
   }
+  // two pools, through any token both trade against (a launch token's lSOL, then the SOL / lSOL pool, …)
+  const mids = new Set(pools.flatMap((p) => [key(p.mintA), key(p.mintB)]));
+  for (const m of mids) {
+    if (m === from || m === to) continue;
+    const r1 = route(from, m, amount), r2 = route(m, to, null);
+    if (!r1.best || !r2.best) continue;
+    const p1 = r1.best.p, p2 = r2.best.p, a1 = r1.best.aToB, a2 = r2.best.aToB;
+    const mid = amount ? amm.atLeast(r1.best.out, settings.slip) : 0n;
+    const o = amount ? amm.poolSwapOut(p2, a2, mid) : 0n;
+    out.push({ kind: "hop", via: m, p: p1, p2, aToB: a1, aToB2: a2, mid, midOut: r1.best.out, out: o, fee: p1.fee + p2.fee,
+      decIn: a1 ? p1.decA : p1.decB, decOut: a2 ? p2.decB : p2.decA, progIn: a1 ? p1.progA : p1.progB, progOut: a2 ? p2.progB : p2.progA });
+  }
   if (!stakePool || !LSOL) return out;
   if (from === SOL && to === LSOL) out.push({ kind: "stake", out: amount ? sp.depositQuote(stakePool, amount) : 0n, fee: 0, decIn: 9, decOut: 9, progIn: T, progOut: T });
   if (from === LSOL && to === SOL) {
@@ -295,7 +307,7 @@ function quote() {
   if (best) {
     // the price for a sliver, through the same route: the impact is how far this amount falls short of it
     const probe = BigInt(10) ** BigInt(Math.max(0, decIn - 3)) || 1n;
-    const pr = routes(sel.from, sel.to, probe).find((r) => r.kind === best.kind);
+    const pr = routes(sel.from, sel.to, probe).find((r) => r.kind === best.kind && r.via === best.via);
     if (pr && pr.out) spot = ratio(pr.out, decOut, probe, decIn);
     if (spot && amount && out) impact = Math.max(0, 1 - ratio(out, decOut, amount, decIn) / spot);
   }
@@ -309,6 +321,7 @@ function quote() {
 function buildSwap(q) {
   const b = q.best;
   if (b.kind === "amm") return amm.swapTx(program, b.p, user, b.aToB, q.amount, q.min, settings.prio);
+  if (b.kind === "hop") return amm.swap2Tx(program, b.p, b.aToB, b.p2, b.aToB2, user, q.amount, b.mid, q.min, settings.prio);
   if (b.kind === "stake") return sp.stakeTx(stakePool, user, q.amount, settings.prio);
   if (b.kind === "unstake") return sp.unstakeTx(stakePool, user, q.amount, settings.prio);
   if (b.kind === "buy") return sp.buyTx(program, stakePool, b.p, user, q.amount, q.min, settings.prio);
@@ -316,8 +329,10 @@ function buildSwap(q) {
 }
 /** How far below lSOL's own value an lSOL → SOL trade on the market pays (0 when it isn't one). */
 function lsolDiscount(q) {
-  if (!stakePool || !q.best || q.best.kind !== "amm" || sel.from !== LSOL || sel.to !== SOL || !q.amount || !q.out) return 0;
-  const worth = sp.withdrawQuote({ ...stakePool, solWithdrawalFee: { numerator: 0n, denominator: 0n } }, q.amount);
+  if (!stakePool || !q.best || sel.to !== SOL || !q.amount || !q.out) return 0;
+  const lsol = q.best.kind === "amm" && sel.from === LSOL ? q.amount : q.best.kind === "hop" && q.best.via === LSOL ? q.best.mid : 0n;
+  if (!lsol) return 0;
+  const worth = sp.withdrawQuote({ ...stakePool, solWithdrawalFee: { numerator: 0n, denominator: 0n } }, lsol);
   return worth ? 1 - Number(q.out) / Number(worth) : 0;
 }
 const impactClass = (x) => (x > 0.05 ? "bad" : x > 0.01 ? "warn" : "good");
@@ -359,13 +374,15 @@ function renderSwap() {
       facts += fact(b.kind === "sell" ? "Minimum received (SOL)" : "Minimum received", `${fmt(q.min, q.decOut)} ${esc(sym(sel.to))}`);
       facts += fact("Price impact", `${(q.impact * 100).toFixed(2)}%`, impactClass(q.impact));
     }
-    if (cp) facts += fact("Pool fee (to liquidity providers)", `${cp.fee / 100}%`, cp.fee === 0 ? "good" : "");
+    if (cp) facts += fact("Pool fee (to liquidity providers)", `${b.fee / 100}%`, b.fee === 0 ? "good" : "");
+    if (b.kind === "hop" && q.amount && b.midOut > b.mid) facts += fact(`Left in your wallet, at most`, `${fmt(b.midOut - b.mid, tokens.info(b.via).decimals ?? 9, 6)} ${esc(sym(b.via))}`);
     if (b.kind === "unstake" || b.kind === "sell") facts += fact("lSOL withdrawal fee", "0.1%");
     facts += fact("Platform fee", "0", "good");
     if (b.kind !== "stake" && b.kind !== "unstake") facts += fact("Slippage tolerance", `${settings.slip / 100}%`);
     const route_ = b.kind === "amm" ? `${esc(sym(cp.mintA))} / ${esc(sym(cp.mintB))} pool · ${poolLink(cp)}`
       : b.kind === "stake" ? "Staked with the Lean validator, at lSOL's rate"
       : b.kind === "unstake" ? "Withdrawn from lSOL's reserve, at lSOL's rate"
+      : b.kind === "hop" ? `${esc(sym(sel.from))} → ${esc(sym(b.via))} → ${esc(sym(sel.to))} · ${poolLink(cp)}, ${poolLink(b.p2)}`
       : b.kind === "buy" ? `SOL staked into lSOL, then the lSOL / ${esc(sym(sel.to))} pool · ${poolLink(cp)}`
       : `The ${esc(sym(sel.from))} / lSOL pool · ${poolLink(cp)}, then the lSOL withdrawn as SOL`;
     facts += fact("Route", route_);
@@ -383,13 +400,14 @@ function renderSwap() {
   else if (!q.amount) label = "Enter an amount";
   else if (q.amount > q.bal) label = `Insufficient ${sym(sel.from)}`;
   else if (!q.out) label = "Amount too small";
-  else if (lsolDiscount(q) > 0.03) { ok = true; danger = true; label = `Sell ${(lsolDiscount(q) * 100).toFixed(1)}% below lSOL's value`; }
+  else if (q.best.kind === "amm" && lsolDiscount(q) > 0.03) { ok = true; danger = true; label = `Sell ${(lsolDiscount(q) * 100).toFixed(1)}% below lSOL's value`; }
   else { ok = true; danger = q.impact > 0.15; label = danger ? "Swap anyway (high price impact)" : q.impact > 0.05 ? "Swap (high price impact)" : "Review swap"; }
   go.textContent = label; go.disabled = !ok; go.classList.toggle("danger", danger);
 
   const note = $("swapNote");
   const disc = lsolDiscount(q);
   if (q.short) note.innerHTML = `Selling for SOL pays out of lSOL's instant reserve, which has ${reserveSol()} SOL until it refills ${inHours(epochHoursLeft())}. <a href="#" id="sellForLsol">Sell for lSOL instead</a> (worth ${fmt(sp.withdrawQuote(stakePool, q.short.lsol), 9, 4)} SOL), then unstake it at full value.`;
+  else if (disc > 0.01 && q.best.kind === "hop") note.innerHTML = `<span class="warn">Routed through the SOL / lSOL market, which pays ${(disc * 100).toFixed(1)}% less than lSOL is worth.</span> <a href="#" id="sellForLsol">Sell for lSOL instead</a> (worth ${fmt(sp.withdrawQuote(stakePool, q.best.midOut), 9, 4)} SOL), then unstake it at full value.`;
   else if (disc > 0.01) note.innerHTML = `<span class="warn">This market pays ${(disc * 100).toFixed(1)}% less than your lSOL is worth.</span> <a href="#stake" id="toUnstake">Unstake at full value instead</a>: ${fmt(sp.stakeWithdrawQuote(stakePool, q.amount), 9, 4)} SOL, ready ${inHours(epochHoursLeft())}.`;
   else if (sel.to && !q.best) note.innerHTML = `No pool trades ${esc(sym(sel.from))} for ${esc(sym(sel.to))} yet. <a href="#create" id="openThis">Open one</a> and earn its fees.`;
   else if (sel.to && !tokens.info(sel.to).verified) note.innerHTML = `<span class="warn">${esc(sym(sel.to))} isn't verified by Jupiter.</span> Check the mint <a href="${solscan("token", sel.to)}" target="_blank" rel="noopener">${tokens.short(sel.to)}</a> is the token you mean.`;

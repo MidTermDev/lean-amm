@@ -191,6 +191,21 @@ export function swapTx(program, p, user, aToB, amountIn, minOut, priority = 0) {
   return { tx, signers: [] };
 }
 
+/** Two swaps in one transaction: `amountIn` through `p1` for at least `mid` of the middle token, then exactly
+ * `mid` of it through `p2` for at least `minOut`. Whatever the first swap pays beyond `mid` stays in the
+ * wallet. SOL in or out is wrapped and unwrapped. */
+export function swap2Tx(program, p1, aToB1, p2, aToB2, user, amountIn, mid, minOut, priority = 0) {
+  const a1 = userAccounts(p1, user), a2 = userAccounts(p2, user);
+  const [mintIn, mintMid, progMid, accIn] = aToB1 ? [p1.mintA, p1.mintB, p1.progB, a1.a] : [p1.mintB, p1.mintA, p1.progA, a1.b];
+  const [mintOut, progOut] = aToB2 ? [p2.mintB, p2.progB] : [p2.mintA, p2.progA];
+  const tx = new Transaction().add(...budget(200_000, priority));
+  if (mintIn.equals(WSOL)) tx.add(...wrap(user, accIn, amountIn));
+  tx.add(createAtaIx(user, user, mintMid, progMid), createAtaIx(user, user, mintOut, progOut));
+  tx.add(swapIx(program, p1, user, a1, aToB1, amountIn, mid), swapIx(program, p2, user, a2, aToB2, mid, minOut));
+  if ([mintIn, mintMid, mintOut].some((m) => m.equals(WSOL))) tx.add(closeIx(ataOf(user, WSOL, TOKEN), user));
+  return { tx, signers: [] };
+}
+
 export function depositTx(program, p, user, maxA, maxB, minShares, priority = 0) {
   const accs = userAccounts(p, user);
   const tx = new Transaction().add(...budget(120_000, priority));
