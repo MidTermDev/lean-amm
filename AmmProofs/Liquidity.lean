@@ -621,4 +621,57 @@ theorem deposit_ok {a0 : AccountView} {progId ixPtr ixLen : UInt64} {s s' : SvmS
     exact ⟨by simpa using hz, shares, payA, payB, nA, nB, nS, e1, e2, e3, e4, e5, e6, e7, e8, e9, e10, e11,
       depositTail_ok hT1 hT2 hM hl htok hkA hkB hpa hpb F1h F1lo F1hi F1 h⟩
 
+/-- The deployed program's entrypoint: a successful run whose instruction is byte 1 parsed its input without
+changing anything, and then did what `deposit_ok` says. -/
+theorem entrypoint_deposit {input : Ptr} {s s' : SvmState} {u : Unit}
+    (hT1 : TransferCheckedSpec s.cpiHandler tokenProgramKey) (hT2 : TransferCheckedSpec s.cpiHandler token2022Key)
+    (hM : MintToSpec s.cpiHandler tokenProgramKey)
+    (h : entrypoint input s = .ok u s') :
+    ∃ n a0 ix progId, Input.parseIxOnly input s = .ok (n, a0, ix, progId) s ∧
+      (s.readU8 ix.ptr = 1 →
+        ∃ (l : Liquidity) (progA0 progB0 : AccountView), l.user = a0 ∧ s.readU8 (a0 + 1) ≠ 0 ∧
+          key s (l.pool + 40) = key s progId ∧
+          key s (l.pool + 88 + offVaultA) = key s (l.vaultA + 8) ∧ key s (l.pool + 88 + offVaultB) = key s (l.vaultB + 8) ∧
+          key s (l.pool + 88 + offLpMint) = key s (l.lpMint + 8) ∧ key s (l.pool + 88 + offAuth) = key s (l.auth + 8) ∧
+          (LiqLayout s l progA0 progB0 → DepositDone s s' l ix.ptr)) := by
+  unfold entrypoint at h
+  obtain ⟨⟨n, a0, ix, progId⟩, s1, h1, h2⟩ := bind_ok h
+  have hs := parseIxOnly_ok h1; rw [hs] at h1 h2
+  refine ⟨n, a0, ix, progId, h1, fun hop => ?_⟩
+  dsimp only at h2
+  obtain ⟨_, s2, h3, h4⟩ := bind_ok h2; obtain ⟨-, hs⟩ := require_ok h3; rw [hs] at h4
+  have h5 := load8_ok h4
+  rw [UInt64.add_zero, hop] at h5
+  simp only [show ((1 : UInt8) == 0) = false from rfl, show ((1 : UInt8) == 1) = true from rfl,
+    show ((1 : UInt8) == 2) = false from rfl, show ((1 : UInt8) == 3) = false from rfl,
+    Bool.false_eq_true, ite_false, ite_true] at h5
+  obtain ⟨_, s3, h6, h7⟩ := bind_ok h5; obtain ⟨-, hs⟩ := require_ok h6; rw [hs] at h7
+  exact deposit_ok hT1 hT2 hM h7
+
+/-- The deployed program's entrypoint: a successful run whose instruction is byte 3 parsed its input without
+changing anything, and then did what `withdraw_ok` says. -/
+theorem entrypoint_withdraw {input : Ptr} {s s' : SvmState} {u : Unit}
+    (hT1 : TransferCheckedSpec s.cpiHandler tokenProgramKey) (hT2 : TransferCheckedSpec s.cpiHandler token2022Key)
+    (hB : BurnSpec s.cpiHandler tokenProgramKey)
+    (h : entrypoint input s = .ok u s') :
+    ∃ n a0 ix progId, Input.parseIxOnly input s = .ok (n, a0, ix, progId) s ∧
+      (s.readU8 ix.ptr = 3 →
+        ∃ (l : Liquidity) (progA0 progB0 : AccountView), l.user = a0 ∧ key s (l.pool + 40) = key s progId ∧
+          key s (l.pool + 88 + offVaultA) = key s (l.vaultA + 8) ∧ key s (l.pool + 88 + offVaultB) = key s (l.vaultB + 8) ∧
+          key s (l.pool + 88 + offLpMint) = key s (l.lpMint + 8) ∧ key s (l.pool + 88 + offAuth) = key s (l.auth + 8) ∧
+          (LiqLayout s l progA0 progB0 → WithdrawDone s s' l ix.ptr)) := by
+  unfold entrypoint at h
+  obtain ⟨⟨n, a0, ix, progId⟩, s1, h1, h2⟩ := bind_ok h
+  have hs := parseIxOnly_ok h1; rw [hs] at h1 h2
+  refine ⟨n, a0, ix, progId, h1, fun hop => ?_⟩
+  dsimp only at h2
+  obtain ⟨_, s2, h3, h4⟩ := bind_ok h2; obtain ⟨-, hs⟩ := require_ok h3; rw [hs] at h4
+  have h5 := load8_ok h4
+  rw [UInt64.add_zero, hop] at h5
+  simp only [show ((3 : UInt8) == 0) = false from rfl, show ((3 : UInt8) == 1) = false from rfl,
+    show ((3 : UInt8) == 2) = false from rfl, show ((3 : UInt8) == 3) = true from rfl,
+    Bool.false_eq_true, ite_false, ite_true] at h5
+  obtain ⟨_, s3, h6, h7⟩ := bind_ok h5; obtain ⟨-, hs⟩ := require_ok h6; rw [hs] at h7
+  exact withdraw_ok hT1 hT2 hB h7
+
 end AmmProofs
