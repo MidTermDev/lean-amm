@@ -27,7 +27,7 @@ theorem rd_wInfo_below {s : SvmState} {b c d acc : UInt64} (hb : b.toNat + 4096 
   simp (disch := region_omega) only [Kit.readU64_writeU8_outside, Kit.readU64_writeU64_disjoint]
 
 theorem transfer_refines : TransferRefines := by
-  intro reg f fs env s o accs sig hfs hH hes hag hacc hr2 hr1 hr1' hsig hseed hr10 hr10' hsp hsp' h
+  intro reg f fs env s o accs sig hfs hH hcpi hag hacc hr2 hr1 hr1' hsig hseed hr10 hr10' hsp hsp' h
   rw [cpiExecTC_eq]
   obtain ⟨lo, hlo, hloN⟩ : ∃ lo, reg 10 = lo + 384 ∧ lo.toNat + 384 = (reg 10).toNat :=
     ⟨reg 10 - 384, by simp, by rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by simp; omega))]; simp; omega⟩
@@ -133,7 +133,6 @@ theorem transfer_refines : TransferRefines := by
     rw [← hmem]; simp (disch := first | decide | assumption) only [Kit.rd_w64_off, e8]
   generalize hE : (((((env.writeU64 (lo + 32) (reg 1)).writeU64 (lo + 24) (lo + 40)).writeU64 (lo + 16) (lo + 80)).writeU64
         (lo + 8) (lo + 144)).writeU64 lo (lo + 368)) = E at h r24 r8'
-  have hcpi : env.cpiHandler = s.cpiHandler := by rw [← hes]
   have hEc : E.cpiHandler = s.cpiHandler := by rw [← hE]; simp [hcpi]
   have hEfr : ∀ a : UInt64, a.toNat < lo.toNat ∨ lo.toNat + 40 ≤ a.toNat → E.mem a = env.mem a := by
     intro a ha; rw [← hE]

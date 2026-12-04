@@ -65,7 +65,7 @@ frame (`SeedsOutside`): the build writes `[r10 − 384, r10)` (its frame and fiv
 `[stackSp − 344, stackSp)`. -/
 def TransferRefines : Prop :=
   ∀ (reg : Nat → UInt64) (f : Frame) (fs : List Frame) (env s : SvmState) (o : Out) (accs sig : UInt64),
-    fs.length + 2 < 64 → CpiSeesContents s.cpiHandler → { s with mem := env.mem } = env →
+    fs.length + 2 < 64 → CpiSeesContents s.cpiHandler → env.cpiHandler = s.cpiHandler →
     AgreeFrom inputStart env s →
     (∀ k : UInt64, k < 4 → env.readU64 (reg 2 + 8 * k) = s.readU64 (accs + 8 * k) ∧
       inputStart.toNat ≤ (s.readU64 (accs + 8 * k)).toNat ∧ (s.readU64 (accs + 8 * k)).toNat + 2 ^ 24 < 2 ^ 64) →
