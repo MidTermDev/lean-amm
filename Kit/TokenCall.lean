@@ -76,7 +76,7 @@ theorem bytesAt_congr {m m' : Mem} {a : UInt64} {n : Nat} (h : ∀ i < n, m' (a 
   congr 2
   exact List.map_congr_left fun i hi => h i (List.mem_range.mp hi)
 
-private theorem frame_bytes {s t : SvmState} {b sp a : UInt64} {n : Nat}
+theorem frame_bytes {s t : SvmState} {b sp a : UInt64} {n : Nat}
     (frame : ∀ x : UInt64, x.toNat < b.toNat ∨ sp.toNat ≤ x.toNat → t.mem x = s.mem x)
     (ha : sp.toNat ≤ a.toNat ∧ a.toNat + n < 2 ^ 64) : bytesAt t.mem a n = bytesAt s.mem a n :=
   bytesAt_congr fun i hi => frame _ (by
@@ -88,7 +88,7 @@ theorem AboveStack.add {sp a : UInt64} (ha : AboveStack sp a) (c : UInt64) (hc :
     sp.toNat ≤ (a + c).toNat ∧ (a + c).toNat + 2 ^ 23 < 2 ^ 64 := by
   obtain ⟨h1, h2⟩ := ha; rw [UInt64.toNat_add]; omega
 
-private theorem frame_word {s t : SvmState} {b sp a : UInt64}
+theorem frame_word {s t : SvmState} {b sp a : UInt64}
     (frame : ∀ x : UInt64, x.toNat < b.toNat ∨ sp.toNat ≤ x.toNat → t.mem x = s.mem x)
     (ha : sp.toNat ≤ a.toNat ∧ a.toNat + 8 < 2 ^ 64) : t.readU64 a = s.readU64 a :=
   readU64_congr fun k hk => frame _ (by
