@@ -1,5 +1,6 @@
 import Spec.MulDiv
 import Spec.Tactics
+import Spec.AutoMem
 
 /-!
 # Refinement proofs written by a tactic
@@ -162,7 +163,10 @@ elab "src_leaf " ns:ident : tactic => do
     -- what is left: the two memories, byte by byte
     runT `(tactic| try simp_all (config := { implicitDefEqProofs := false }) [UInt64.not_lt, UInt64.not_le,
       UInt64.add_assoc, UInt64.add_comm, add_left_comm', sub_lit, UInt64.toNat_add, nextAcc, writeU8_mem, writeU16_mem, writeU32_mem, writeU64_mem, writeBytes_mem,
-      readU64_mem, readSliceVec_mem, readBytes_mem])
+      readU64_mem, readSliceVec_mem, readBytes_mem, r64_w64_same, r64_w64_disjoint])
+    -- scratch at different places on the two sides: the input region, write by write
+    runT `(tactic| all_goals try ((try refine ⟨?_, ?_⟩) <;> first | (simp_all; done) | (agree_tac <;>
+      simp_all [UInt64.add_assoc, UInt64.add_comm, add_left_comm'])))
     -- a path the two sides cannot both take: comparisons that contradict, as sums of naturals
     runT `(tactic| all_goals try (simp only [UInt64.lt_iff_toNat_lt, UInt64.le_iff_toNat_le, UInt64.toNat_add,
       UInt64.toNat_ofNat, ← UInt64.toNat_inj] at *; omega))
