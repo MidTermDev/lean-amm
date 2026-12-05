@@ -2,19 +2,36 @@
 
 A constant-product market (x · y = k) on Solana, **written in Lean 4** and compiled to sBPF v3 by
 [lean-svm](https://github.com/aeyakovenko/lean-svm), with a market page that trades on it.
+The app: **[amm.leanclient.app](https://amm.leanclient.app)**.
 
-- **0% platform fee.** Each pool's fee (0.01%, 0.05%, 0.3% or 1%, chosen when it opens) goes entirely to
-  the people who provide its liquidity. Neither the program nor the page takes anything.
-- **No admin.** No key can change a pool, pause it, take a fee from it or take from it. Anyone can open a
-  pool for any two SPL Token or Token-2022 tokens.
+- **No platform fee.** A pool's swap fee is fixed when it opens, from 0% to 10%, and stays in the pool.
+  Pools opened from the page have no swap fee. Neither the program nor the page takes anything.
+- **No admin instruction.** No instruction lets any key change a pool, pause it, take a fee from it or take
+  from it. The program itself can be upgraded by its deployer; the build on chain is verified against this
+  repository. Anyone can open a pool for any two SPL Token or Token-2022 tokens.
 - **Proven arithmetic.** Lean's kernel checks that a swap never lowers the pool's product, that a deposit
   pays for its shares and a withdrawal is paid no more than its shares are worth, so nothing a user does
   lowers what anyone else's share is worth.
-- **Small.** The program is 19 KB of sBPF with no heap allocation; a swap costs about 4,300 compute units
-  between two SPL tokens (most of it the token program's).
+- **Small.** One sBPF program with no heap allocation.
 
 > **Unaudited.** This is new code. It is tested in Agave's own runtime (below) but has not been audited.
 > Pools are permissionless: check the mint addresses of what you trade. Use only what you can afford to lose.
+
+## The Lean Client project
+
+[Lean Client](https://leanclient.app) is open-source software for Solana, built around Lean 4. It has five parts, in three repositories. Each part, one level deeper: **[leanclient.app/docs](https://leanclient.app/docs)**
+
+| Part | What it is | Code | Open it |
+|---|---|---|---|
+| **The validator** | A Solana validator client written in Lean 4. A public node runs it on mainnet | [lean-Solana-client](https://github.com/MidTermDev/lean-Solana-client) | [the public node](https://leanclient.app/#node) |
+| **The compiler** (`leanc`) | Our own compiler, from a subset of Lean 4 to a Linux program. It builds the validator | [lean-Solana-client, `leanc/`](https://github.com/MidTermDev/lean-Solana-client/tree/main/leanc) | [docs](https://leanclient.app/docs#compiler) |
+| **Lean Solana Kit** | For writing Solana programs in Lean: building blocks that come with theorems, and the `lsk` command | [lean-solana-kit](https://github.com/MidTermDev/lean-solana-kit) | [docs](https://leanclient.app/docs#kit) |
+| **Lean AMM** | A token exchange and launchpad on Solana mainnet. Its on-chain program is written in Lean | [lean-amm](https://github.com/MidTermDev/lean-amm) | [amm.leanclient.app](https://amm.leanclient.app) |
+| **Lean Verify** | Verified builds for Solana programs written in Lean | [lean-Solana-client, `verify/`](https://github.com/MidTermDev/lean-Solana-client/tree/main/verify) | [leanclient.app/verify](https://leanclient.app/verify) |
+
+**You are here:** Lean AMM. The app: [amm.leanclient.app](https://amm.leanclient.app).
+
+The kit and Lean AMM build on [lean-svm](https://github.com/aeyakovenko/lean-svm), Anatoly Yakovenko's Lean-to-sBPF compiler. Proofs and verified builds are not an audit.
 
 ## The program
 
@@ -40,13 +57,14 @@ Instructions (the layouts are in the file's header):
 | 1 | **Deposit** `maxA, maxB, minShares` | user, pool, authority, mints, vaults, the user's token accounts, LP mint, the user's LP account, programs |
 | 2 | **Swap** `direction, amountIn, minOut` | user, pool, authority, mints, vaults, the user's token accounts, programs |
 | 3 | **Withdraw** `shares, minA, minB` | as Deposit |
+| 4 | **OpenCurve** `bump, fee, virtualB, amountA` | as OpenPool without the LP mint, then the creator (signer) and the creator's token account: a launch, see [Launches](#launches-one-curve-from-the-first-trade-on) |
 
 The pool's authority is the address `["auth", pool, bump]` of the program; its vaults can be its
 associated token accounts; the LP mint is an SPL Token mint whose only minter is the authority.
 
 ## What is proven
 
-Two layers, both checked by Lean's kernel, with no `sorry`.
+Three layers, each checked by Lean's kernel, with no `sorry`.
 
 **The program's own arithmetic** ([`LeanAmm/Verify.lean`](LeanAmm/Verify.lean)). Every amount the program
 moves and every count it writes comes from one of three functions in the program: `swapStep`,
@@ -72,9 +90,16 @@ multiply-and-divide lemmas, some of which lean-svm proved with `bv_decide`: a SA
 Lean checks by running compiled code rather than in the kernel alone (21 to 23 bit-level facts about 64-bit
 words, listed as `_native.bv_decide.ax_*`).
 
+**The compiled bytes against the source** ([`AmmSpec/Amm/AmmFinal.lean`](AmmSpec/Amm/AmmFinal.lean), theorem
+`amm_refines_cpi`). On every run of the build's bytecode that finishes, the Lean source returns the same code
+and leaves the same account bytes, under three stated assumptions about calls to other programs. The proof was
+written by hand, with [Lean Solana Kit](https://github.com/MidTermDev/lean-solana-kit)'s description of sBPF.
+It is about one build: `make onchain PROGRAM=<address>` checks that a deployed program is that build, and
+`lake build AmmProofs.Deployed` checks the proofs.
+
 **Not proven, and tested instead:** the account checks (which accounts an instruction accepts), the token
-transfers (the SPL Token and Token-2022 programs are trusted), and the compilation to sBPF (lean-svm
-validates its own translation). The tests below cover them, attacks included. None of this is an audit.
+transfers (the SPL Token and Token-2022 programs are trusted), and what each whole instruction does with
+accounts. The tests below cover them, attacks included. None of this is an audit.
 
 ## Tests
 
@@ -114,13 +139,12 @@ WALLET=~/.config/solana/id.json URL=mainnet-beta scripts/deploy.sh
 deploys (about 0.14 SOL of rent), and points the page at it. The wallet that deploys is the upgrade
 authority; `solana program set-upgrade-authority <PROGRAM> --final` makes the program immutable.
 
-The build is reproducible: `make` from this commit gives `build/lean_amm.so` with SHA-256
-`ca94dc0ff035bd6f987c7cc7c7e279d08c4cf402e8448e0ff82909cd79bf0027` (19,408 bytes). To check a deployed
-program, `make onchain PROGRAM=<address>`: it builds from this commit (which checks every proof), dumps
-what runs at that address, and compares the two byte for byte (a program's account can be larger than its
-code; the rest must be zeros).
+The build is reproducible. To check a deployed program, `make onchain PROGRAM=<address>`: it builds the
+program from this commit, dumps what runs at that address, and compares the two byte for byte (a program's
+account can be larger than its code; the rest must be zeros). That checks that the program on chain is this
+build; `lake build AmmProofs.Deployed` checks the proofs.
 
-The same check is published the way Solana explorers read it: [solana-verify](https://github.com/Ellipsis-Labs/solana-verifiable-build),
+The same check is published the way Solana explorers read it: [solana-verify](https://github.com/solana-foundation/solana-verifiable-build),
 behind the "verified" mark on Solscan and the Solana Explorer, builds a program from its repository in a
 Docker image and compares it with the chain. It builds through `cargo build-sbf`, so `verify/` gives it a
 name for the program and an image in which that command is `make`, with Lean's official toolchain
@@ -140,7 +164,7 @@ time, which `solana program deploy` does not do by itself, so extend first:
 
 [`web/`](web/) is a static page: it lists every pool of the program, quotes with the program's own
 formulas ([`web/src/amm.js`](web/src/amm.js)), and hands each transaction to the user's wallet (any Wallet
-Standard wallet: Phantom, Solflare, Backpack, ...). Three views: Swap, Pools and Create.
+Standard wallet: Phantom, Solflare, Backpack, ...). Five views: Swap, Stake, Launch, Pools and Create.
 
 - **Swap** by token, not by pool: pick what you pay and what you receive, and the page routes through the
   pool of that pair that pays the most. Half and Max, a live quote with its dollar value, price impact
@@ -208,11 +232,12 @@ await amm.send(connection, payer.publicKey, amm.depositTx(program, built.pool, p
 
 The proven blocks this repository's proofs use (account checks, checked arithmetic, lamport moves, PDAs, token and
 system calls, each with a theorem), the sBPF semantics and the automatic prover are their own package,
-[Lean Solana Kit](https://github.com/MidTermDev/lean-solana-kit). Its `lsk` takes a new program from nothing to
-deployed and verified; see its getting-started guide.
+[Lean Solana Kit](https://github.com/MidTermDev/lean-solana-kit). Its `lsk` command creates, builds and tests a
+program, tries to prove its compiled bytes against the source, and prints the deploy and verify commands; see its
+[getting-started guide](https://github.com/MidTermDev/lean-solana-kit/blob/main/docs/getting-started.md).
 
 ## Credits
 
 Built on [lean-svm](https://github.com/aeyakovenko/lean-svm) by Anatoly Yakovenko, whose AMM example
-this program grew from. From the makers of [Lean Client](https://leanclient.app). Apache-2.0: see
+this program grew from. Part of [Lean Client](https://leanclient.app). Apache-2.0: see
 [LICENSE](LICENSE) and [NOTICE](NOTICE).
