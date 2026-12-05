@@ -5,13 +5,53 @@ Proven building blocks for Solana programs written in Lean and compiled to sBPF 
 compiles with the rest of the program, plus a theorem saying exactly what it does. Every theorem rests on Lean's
 three standard axioms only (`propext`, `Classical.choice`, `Quot.sound`).
 
+## Use it
+
+Kit is a Lake package of its own (this directory). In a project's `lakefile.toml`:
+
+```toml
+[[require]]
+name = "kit"
+git = "https://github.com/MidTermDev/lean-amm"
+subDir = "kit"
+rev = "kit-v0.1.0"
 ```
-lake build Kit                       # check every proof
+
+then `import Kit` (it brings lean-svm, rev `0b534f9`, and its `lean-svm build` compiler) and use Lean 4.36
+(`lean-toolchain`). Tags `kit-vX.Y.Z` name the versions; `version` in `lakefile.toml` says which one a checkout
+is. Requiring Kit builds Kit only, not the AMM or `Spec/`. `bin/lsk new <name>` makes a project that already
+requires it ([getting started](../docs/getting-started.md)).
+
+```
+lake build Kit                       # check every proof (from this repository's root, or from kit/)
 lake exe lean-svm build RefProgs.Vault RefProgs.Vault.entrypoint -o build/refvault.so
 ```
 
-Lean 4.36 (`lean-toolchain`). lean-svm compiles a restricted subset of Lean: write programs as `SolanaM` do-blocks
-of `@[inline]` helpers, as the reference programs do.
+lean-svm compiles a restricted subset of Lean: write programs as `SolanaM` do-blocks of `@[inline]` helpers, as
+the reference programs do.
+
+## Writing a proof with Kit
+
+A program is a chain of `SolanaM` steps; a theorem says what holds when the chain succeeded
+(`prog s = .ok u s'`). Peel one step at a time: `bind_ok` splits off the first step, the block's `_ok` theorem
+says what that step proved and that it changed nothing, and `rw` carries on in the same state:
+
+```lean
+theorem add_ok … (h : add counter user progId amt s = .ok u s') : … := by
+  unfold add at h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hsig, hs⟩ := requireSigner_ok h1; rw [hs] at h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨_, hs⟩ := requireWritable_ok h1; rw [hs] at h
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hown, hs⟩ := requireOwner_ok h1; rw [hs] at h
+  have h := load64_ok h                                   -- a read: the value is `s.readU64 p`
+  obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨_, hs⟩ := require_ok h1; rw [hs] at h
+  have h := load64_ok h
+  obtain ⟨m, s1, h1, h⟩ := bind_ok h; obtain ⟨hm, _, hs⟩ := checkedAdd64_ok h1; rw [hs] at h
+  …
+```
+
+Give each step's facts their own names (`subst` reorders hypotheses, and a reused `h` comes back as the wrong
+one). The full example is `templates/program/Program.lean`; larger ones are in `RefProgs/`. Never let `simp`
+unfold `SolanaM.bind` itself: use `bind_ok`, `bind_apply` and the `_eq`/`_ok` theorems.
 
 ## Blocks
 
@@ -64,6 +104,7 @@ The call blocks also assume where the loader put things, as hypotheses of each t
 
 ## Examples
 
+* `templates/program/Program.lean`: the counter `bin/lsk new` starts from; its proof is ten lines of Kit's theorems.
 * `RefProgs/Vault.lean`: lamport vault; only the stored owner withdraws, lamports conserved, nothing else changes.
 * `RefProgs/Escrow.lean`: lamport escrow; funds go to the taker with the maker's signature or back with the taker's.
 * `RefProgs/TokenVault.lean`: SPL token vault held by a PDA; only the stored owner withdraws; the PDA signs only

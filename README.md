@@ -204,6 +204,24 @@ await amm.send(connection, payer.publicKey, amm.depositTx(program, built.pool, p
 `OpenPool`'s data is `[0, bump, fee u16 little-endian]`; its accounts are listed at the top of
 [`LeanAmm/Program.lean`](LeanAmm/Program.lean). A pool opened this way shows on the page like any other.
 
+## Write your own program in Lean
+
+The proven blocks this repository's proofs use are a Lake package of their own, [Kit](kit/README.md) (account
+checks, checked arithmetic, lamport moves, PDAs, token and system calls, each with a theorem). `bin/lsk` takes a new
+program from nothing to deployed and verified:
+
+```sh
+export PATH="$PWD/bin:$PATH"
+lsk new hello && cd hello     # a counter built from Kit, its proof, a LiteSVM test
+lsk build                     # proofs checked, build/hello.so compiled
+lsk test                      # run it in LiteSVM
+lsk prove                     # what the theorems rest on; the compiled bytes proven to refine the source
+lsk deploy                    # prints the deploy commands for a fresh wallet (runs nothing)
+lsk verify <PROGRAM>          # prints the Lean Verify steps for Solscan's verified mark (runs nothing)
+```
+
+[Getting started](docs/getting-started.md) walks through each step, and what `lsk prove` can and cannot prove yet.
+
 ## Credits
 
 Built on [lean-svm](https://github.com/aeyakovenko/lean-svm) by Anatoly Yakovenko, whose AMM example

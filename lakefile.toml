@@ -7,6 +7,11 @@ name = "lean-svm"
 git = "https://github.com/aeyakovenko/lean-svm"
 rev = "0b534f9df7dbb53c39579a1c89f827b26ae20e42"
 
+# Proven building blocks for programs (Phase 3): its own package, so other projects can require it alone
+[[require]]
+name = "kit"
+path = "kit"
+
 [[lean_lib]]
 name = "LeanAmm"
 
@@ -25,10 +30,6 @@ root = "Refine2"
 [[lean_exe]]
 name = "refine-ex"
 root = "RefineEx"
-
-# Proven building blocks for programs (Phase 3)
-[[lean_lib]]
-name = "Kit"
 
 # The live AMM's instructions proven with Kit: fund safety of a swap
 [[lean_lib]]
