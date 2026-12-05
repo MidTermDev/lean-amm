@@ -1,13 +1,15 @@
 import Spec.Amm.WithdrawFinal
 import Spec.Amm.DepositFinal
 import Spec.Amm.CurveFinal
+import Spec.Amm.RefusedFinal
 
 /-!
 # The AMM build refines its source on every instruction
 
 `amm_refines_cpi`: build/lean_amm.so refines `LeanAmm.entrypoint` on every pool opening (`OpenPoolIx`), deposit
-(`DepositIx`), swap (`SwapIx`), withdrawal (`WithdrawIx`) and curve opening (`OpenCurveIx`) input, for every CPI
-handler that
+(`DepositIx`), swap (`SwapIx`), withdrawal (`WithdrawIx`) and curve opening (`OpenCurveIx`) input, and on every
+input the program refuses at once (`RefusedIx`: an empty instruction, a first byte of 5 to 255, or another number
+of accounts than the instruction takes), so on every input whose layout is valid, for every CPI handler that
 
 * sees only what a called program sees (`CpiSeesContents`: for account infos laid out as Agave serializes
   accounts, its answer depends on the invocation's contents and the accounts' bytes, not on where in the
@@ -38,21 +40,23 @@ theorem refinesOn_mono {P Q : SvmState → Prop} {p : Prog} {src : Ptr → Solan
     (hP : RefinesOn P p src) (hQP : ∀ env, Q env → P env) : RefinesOn Q p src :=
   fun env env' fuel r0 hl h hr => hP env env' fuel r0 hl (hQP env h) hr
 
-/-- An input of any of the AMM's five instructions: a swap, a deposit, a withdrawal, a pool opening or a curve
-opening. -/
+/-- Any input with a valid layout: one of the AMM's five instructions (a swap, a deposit, a withdrawal, a pool
+opening or a curve opening), or one the program refuses at once (`RefusedIx`). -/
 def AmmIx (env : SvmState) : Prop :=
-  SwapIx env ∨ DepositIx env ∨ WithdrawIx env ∨ OpenPoolIx env ∨ OpenCurveIx env
+  SwapIx env ∨ DepositIx env ∨ WithdrawIx env ∨ OpenPoolIx env ∨ OpenCurveIx env ∨ RefusedIx env
 
 theorem amm_refines_cpi :
     RefinesOn (fun env => AmmIx env ∧ CpiSeesContents env.cpiHandler ∧ CpiLensBounded env.cpiHandler ∧
       CpiKeepsLens env.cpiHandler) Built.lean_amm LeanAmm.entrypoint := by
   refine refinesOn_mono (refinesOn_or amm_swap_refines_cpi (refinesOn_or amm_deposit_refines_cpi
-    (refinesOn_or amm_withdraw_refines_cpi (refinesOn_or amm_open_pool_refines_cpi amm_open_curve_refines_cpi)))) ?_
-  rintro env ⟨hx | hx | hx | hx | hx, hH, hL, hK⟩
+    (refinesOn_or amm_withdraw_refines_cpi (refinesOn_or amm_open_pool_refines_cpi
+      (refinesOn_or amm_open_curve_refines_cpi amm_refused_refines))))) ?_
+  rintro env ⟨hx | hx | hx | hx | hx | hx, hH, hL, hK⟩
   · exact Or.inl ⟨hx, hH⟩
   · exact Or.inr (Or.inl ⟨hx, hH, hK⟩)
   · exact Or.inr (Or.inr (Or.inl ⟨hx, hH, hL⟩))
   · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨hx, hH⟩)))
-  · exact Or.inr (Or.inr (Or.inr (Or.inr ⟨hx, hH⟩)))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hx, hH⟩))))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr hx))))
 
 end Spec.Amm
