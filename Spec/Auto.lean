@@ -100,6 +100,11 @@ def headIte : TacticM (Option Expr) := withMainContext do
   let t ← instantiateMVars (← getMainTarget)
   return (t.find? fun e => e.isAppOfArity ``ite 5 && !(e.getArg! 1).hasLooseBVars).map (·.getArg! 1)
 
+theorem not_le_of_lt' {a b : UInt64} (h : a < b) : ¬ b ≤ a := UInt64.not_le.mpr h
+theorem not_lt_of_le' {a b : UInt64} (h : a ≤ b) : ¬ b < a := UInt64.not_lt.mpr h
+theorem le_of_not_lt' {a b : UInt64} (h : ¬ a < b) : b ≤ a := UInt64.not_lt.mp h
+theorem lt_of_not_le' {a b : UInt64} (h : ¬ a ≤ b) : b < a := UInt64.not_le.mp h
+
 theorem pure_eq {α : Type} (a : α) : (Pure.pure a : SolanaM α) = SolanaM.pure a := id rfl
 
 /-- lean-svm's library as the source runs it: definitions unfolded, and theorems. -/
@@ -135,7 +140,16 @@ def evalSrc (ns : Name) (g : MVarId) : MetaM (Option MVarId) := g.withContext do
   for n in libThms do thms ← thms.addConst n
   for n in libDefs ++ (← nsDefs ns).map (·.getId) do thms ← addUnfold thms n
   for d in ← getLCtx do
-    if !d.isImplementationDetail && (← isProp d.type) then thms ← thms.add (.fvar d.fvarId) #[] d.toExpr
+    if !d.isImplementationDetail && (← isProp d.type) then
+      thms ← thms.add (.fvar d.fvarId) #[] d.toExpr
+      -- `a < b` also settles `b ≤ a`, and `a ≤ b` settles `b < a`: the source may test the other way round
+      let ty ← instantiateMVars d.type
+      for (r, l) in [(``LT.lt, ``not_le_of_lt'), (``LE.le, ``not_lt_of_le')] do
+        if ty.isAppOfArity r 4 && (ty.getArg! 0).isConstOf ``UInt64 then
+          thms ← thms.add (.other (d.userName ++ `cmp)) #[] (← mkAppM l #[d.toExpr])
+      for (r, l) in [(``LT.lt, ``le_of_not_lt'), (``LE.le, ``lt_of_not_le')] do
+        if ty.isAppOfArity ``Not 1 && (ty.getArg! 0).isAppOfArity r 4 && ((ty.getArg! 0).getArg! 0).isConstOf ``UInt64 then
+          thms ← thms.add (.other (d.userName ++ `cmp)) #[] (← mkAppM l #[d.toExpr])
   let ctx ← Simp.mkContext (config := { implicitDefEqProofs := false }) (simpTheorems := #[thms])
     (congrTheorems := ← getSimpCongrTheorems)
   let (r, _) ← simpGoal g ctx (simprocs := #[← Simp.getSimprocs])
@@ -152,11 +166,14 @@ partial def substLits (g : MVarId) : MetaM MVarId := g.withContext do
 set_option hygiene false in
 /-- At an exit: the source run on the same memory, evaluated in order along the path the build took; where the
 build's facts do not settle a test of the source (it compares in another order), both ways are taken. -/
-elab "src_leaf " ns:ident : tactic => do
+def srcLeaf (ns : Ident) (evalOnly : Bool) : TacticM Unit := do
+  -- the cursors kept as variables while stepping, put back: the source computes them the same way
+  runT `(tactic| try subst_vars)
   -- sums in one order on both sides (the build's facts first, then the source evaluated with them)
-  runT `(tactic| try simp only [UInt64.add_assoc, UInt64.add_comm, add_left_comm', fold_lits, sub_lit, UInt64.toNat_add,
-    nextAcc, Nat.reducePow, Nat.reduceMod, Nat.reduceSub, Nat.reduceAdd, UInt64.reduceOfNat, UInt64.reduceAdd,
+  runT `(tactic| try simp (config := { decide := true }) only [UInt64.add_assoc, UInt64.add_comm, add_left_comm',
+    fold_lits, sub_lit, UInt64.toNat_add, ite_eq_left_iff, ite_eq_right_iff, imp_false, nextAcc, Nat.reducePow, Nat.reduceMod, Nat.reduceSub, Nat.reduceAdd, UInt64.reduceOfNat, UInt64.reduceAdd,
     UInt64.reduceToNat] at *)
+  if (← getUnsolvedGoals).isEmpty then return
   let rec go : Nat → MVarId → TacticM (List MVarId)
     | 0, g => return [g]
     | fuel + 1, g => do
@@ -165,10 +182,17 @@ elab "src_leaf " ns:ident : tactic => do
       let some c ← headIte | return [g]
       let (g1, g2) ← g.byCases c `hc
       return (← go fuel g1.mvarId) ++ (← go fuel g2.mvarId)
+  let gs ← go 64 (← getMainGoal)
+  if evalOnly then setGoals gs; return
   let mut left := #[]
-  for g in ← go 64 (← getMainGoal) do
+  for g in gs do
     setGoals [← substLits g]
-    -- what is left: the two memories, byte by byte
+    runT `(tactic| try subst_vars)
+    -- what is left: the two memories; first with the build's facts as rewrites (cheap), then with all of them
+    -- simplified together
+    runT `(tactic| try (simp (config := { implicitDefEqProofs := false }) [*, andThen_ok, andThen_err, rawStoreU64,
+      rawLoadU64, SolanaM.pure, SolanaM.fail, UInt64.add_assoc, UInt64.add_comm, add_left_comm', fold_lits,
+      writeU8_mem, writeU16_mem, writeU32_mem, writeU64_mem, writeBytes_mem]; done))
     runT `(tactic| try simp_all (config := { implicitDefEqProofs := false }) [andThen_ok, andThen_err, rawStoreU64, rawLoadU64, SolanaM.pure, SolanaM.fail, UInt64.not_lt, UInt64.not_le,
       UInt64.add_assoc, UInt64.add_comm, add_left_comm', fold_lits, sub_lit, UInt64.toNat_add, nextAcc, writeU8_mem, writeU16_mem, writeU32_mem, writeU64_mem, writeBytes_mem,
       readU64_mem, readSliceVec_mem, readBytes_mem, r64_w64_same, r64_w64_disjoint])
@@ -180,6 +204,10 @@ elab "src_leaf " ns:ident : tactic => do
       UInt64.toNat_ofNat, ← UInt64.toNat_inj] at *; omega))
     left := left ++ (← getUnsolvedGoals)
   setGoals left.toList
+
+elab "src_leaf " ns:ident : tactic => srcLeaf ns false
+/-- The source evaluated only (for looking at what a leaf leaves). -/
+elab "src_eval " ns:ident : tactic => srcLeaf ns true
 
 /-- A register file as its eleven values (and, past r10, which no instruction names, whatever it was): a run
 keeps one value per register, never a chain of updates. -/
@@ -420,6 +448,7 @@ where
     setGoals (← rest.filterM fun g => not <$> g.isAssigned).toList
     runT `(tactic| (clear h; have h := h'; clear h'))
     runT `(tactic| try simp only [Rite_R, ite_self] at h)
+    -- a flag (`pubkeyEq`'s result) is better split on: its paths' facts settle the source's tests
     genIte
 
 
