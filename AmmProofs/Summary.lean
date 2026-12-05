@@ -67,8 +67,9 @@ the authority's signature then the authority's signer flag in the input is set: 
 account once, with its signer flag, and marks later occurrences as duplicates.
 
 **Not covered.** Runs that fail (the runtime discards them); the code of the token and system programs and of the
-runtime itself (assumed through the hypotheses above); lean-svm's compiler (the bytes are related to this source
-by the separate refinement checks of `Spec/`).
+runtime itself (assumed through the hypotheses above). lean-svm's compiler is not trusted: `Spec.Amm.amm_refines_cpi`
+relates the build's bytes to this source, and `AmmProofs.Deployed.bytecode_ok` joins the two, so that a run of the
+build that finishes with code 0 moves exactly the funds `EntrypointDone` says.
 
 Every theorem here rests on Lean's three standard axioms only (`propext`, `Classical.choice`, `Quot.sound`).
 -/
@@ -101,45 +102,51 @@ theorem entrypoint_op {input : Ptr} {s s' : SvmState} {u : Unit} (h : entrypoint
           · rename_i e; simp at e; subst e; decide
           · cases h5
 
+/-- What a successful run of `entrypoint input` from `s` to `s'` did: it parsed its input without changing anything,
+its instruction byte is 0 (open a pool), 1 (deposit), 2 (swap), 3 (withdraw) or 4 (open a curve), and, given
+where the loader put its accounts, that instruction did exactly what its `…Done` property says. -/
+def EntrypointDone (input : Ptr) (s s' : SvmState) : Prop :=
+  ∃ n a0 ix progId, Input.parseIxOnly input s = .ok (n, a0, ix, progId) s ∧
+    ((s.readU8 ix.ptr = 0 ∧
+      ∃ auth mintA mintB vaultA vaultB lpMint sysProg tokenProg progA progB progA0 progB0 : AccountView,
+        (progA = tokenProg ∨ progA = progA0) ∧ (progB = tokenProg ∨ progB = progA ∨ progB = progB0) ∧
+        (OpenLayout s a0 auth mintA mintB vaultA vaultB lpMint sysProg tokenProg progA0 progB0 true →
+          OpenDone s s' a0 auth mintA mintB vaultA vaultB lpMint sysProg tokenProg progA progB progId ix.ptr true)) ∨
+    (s.readU8 ix.ptr = 1 ∧
+      ∃ (l : Liquidity) (progA0 progB0 : AccountView), l.user = a0 ∧ s.readU8 (a0 + 1) ≠ 0 ∧
+        key s (l.pool + 40) = key s progId ∧
+        key s (l.pool + 88 + offVaultA) = key s (l.vaultA + 8) ∧ key s (l.pool + 88 + offVaultB) = key s (l.vaultB + 8) ∧
+        key s (l.pool + 88 + offLpMint) = key s (l.lpMint + 8) ∧ key s (l.pool + 88 + offAuth) = key s (l.auth + 8) ∧
+        (LiqLayout s l progA0 progB0 → MintOk s l.mintA l.mintB → MintOk s l.mintB l.vaultA →
+          DepositDone s s' l ix.ptr)) ∨
+    (s.readU8 ix.ptr = 2 ∧
+      ∃ pool auth mintIn mintOut vaultIn vaultOut userIn userOut progIn progOut0 : AccountView,
+        SwapLayout s a0 pool auth mintIn mintOut vaultIn vaultOut userIn userOut progIn progOut0 →
+        MintOk s mintIn mintOut → MintOk s mintOut vaultIn →
+        SwapDone s s' a0 pool auth vaultIn vaultOut userIn userOut progId ix.ptr) ∨
+    (s.readU8 ix.ptr = 3 ∧
+      ∃ (l : Liquidity) (progA0 progB0 : AccountView), l.user = a0 ∧ key s (l.pool + 40) = key s progId ∧
+        key s (l.pool + 88 + offVaultA) = key s (l.vaultA + 8) ∧ key s (l.pool + 88 + offVaultB) = key s (l.vaultB + 8) ∧
+        key s (l.pool + 88 + offLpMint) = key s (l.lpMint + 8) ∧ key s (l.pool + 88 + offAuth) = key s (l.auth + 8) ∧
+        (LiqLayout s l progA0 progB0 → MintOk s l.mintA l.mintB → MintOk s l.mintB l.vaultA →
+          WithdrawDone s s' l ix.ptr)) ∨
+    (s.readU8 ix.ptr = 4 ∧
+      ∃ auth mintA mintB vaultA vaultB sysProg tokenProg progA progB progA0 progB0 creator creatorA : AccountView,
+        (progA = tokenProg ∨ progA = progA0) ∧ (progB = tokenProg ∨ progB = progA ∨ progB = progB0) ∧
+        (CurveLayout s a0 auth mintA mintB vaultA vaultB sysProg tokenProg progA0 progB0 creator creatorA ix.ptr →
+          CurveDone s s' a0 auth mintA mintB vaultA vaultB sysProg tokenProg progA progB creator creatorA progId
+            ix.ptr)))
+
 /-- **Every successful run of the AMM's source (`LeanAmm.entrypoint`).** Under the handler specs (see the module doc), the run parsed its
 input without changing anything, and its instruction is an opening, a deposit, a swap, a withdrawal or a curve
-opening, which did exactly what its `…Done` property says, given where the loader put its accounts. -/
+opening, which did exactly what its `…Done` property says, given where the loader put its accounts
+(`EntrypointDone`). -/
 theorem entrypoint_ok {input : Ptr} {s s' : SvmState} {u : Unit}
     (hT1 : TransferCheckedSpecFor MintHarmless s.cpiHandler tokenProgramKey)
     (hT2 : TransferCheckedSpecFor MintHarmless s.cpiHandler token2022Key)
     (hM : MintToSpec s.cpiHandler tokenProgramKey) (hB : BurnSpec s.cpiHandler tokenProgramKey)
     (hA0 : AllocateZeroSpec s.cpiHandler)
-    (h : entrypoint input s = .ok u s') :
-    ∃ n a0 ix progId, Input.parseIxOnly input s = .ok (n, a0, ix, progId) s ∧
-      ((s.readU8 ix.ptr = 0 ∧
-        ∃ auth mintA mintB vaultA vaultB lpMint sysProg tokenProg progA progB progA0 progB0 : AccountView,
-          (progA = tokenProg ∨ progA = progA0) ∧ (progB = tokenProg ∨ progB = progA ∨ progB = progB0) ∧
-          (OpenLayout s a0 auth mintA mintB vaultA vaultB lpMint sysProg tokenProg progA0 progB0 true →
-            OpenDone s s' a0 auth mintA mintB vaultA vaultB lpMint sysProg tokenProg progA progB progId ix.ptr true)) ∨
-      (s.readU8 ix.ptr = 1 ∧
-        ∃ (l : Liquidity) (progA0 progB0 : AccountView), l.user = a0 ∧ s.readU8 (a0 + 1) ≠ 0 ∧
-          key s (l.pool + 40) = key s progId ∧
-          key s (l.pool + 88 + offVaultA) = key s (l.vaultA + 8) ∧ key s (l.pool + 88 + offVaultB) = key s (l.vaultB + 8) ∧
-          key s (l.pool + 88 + offLpMint) = key s (l.lpMint + 8) ∧ key s (l.pool + 88 + offAuth) = key s (l.auth + 8) ∧
-          (LiqLayout s l progA0 progB0 → MintOk s l.mintA l.mintB → MintOk s l.mintB l.vaultA →
-            DepositDone s s' l ix.ptr)) ∨
-      (s.readU8 ix.ptr = 2 ∧
-        ∃ pool auth mintIn mintOut vaultIn vaultOut userIn userOut progIn progOut0 : AccountView,
-          SwapLayout s a0 pool auth mintIn mintOut vaultIn vaultOut userIn userOut progIn progOut0 →
-          MintOk s mintIn mintOut → MintOk s mintOut vaultIn →
-          SwapDone s s' a0 pool auth vaultIn vaultOut userIn userOut progId ix.ptr) ∨
-      (s.readU8 ix.ptr = 3 ∧
-        ∃ (l : Liquidity) (progA0 progB0 : AccountView), l.user = a0 ∧ key s (l.pool + 40) = key s progId ∧
-          key s (l.pool + 88 + offVaultA) = key s (l.vaultA + 8) ∧ key s (l.pool + 88 + offVaultB) = key s (l.vaultB + 8) ∧
-          key s (l.pool + 88 + offLpMint) = key s (l.lpMint + 8) ∧ key s (l.pool + 88 + offAuth) = key s (l.auth + 8) ∧
-          (LiqLayout s l progA0 progB0 → MintOk s l.mintA l.mintB → MintOk s l.mintB l.vaultA →
-            WithdrawDone s s' l ix.ptr)) ∨
-      (s.readU8 ix.ptr = 4 ∧
-        ∃ auth mintA mintB vaultA vaultB sysProg tokenProg progA progB progA0 progB0 creator creatorA : AccountView,
-          (progA = tokenProg ∨ progA = progA0) ∧ (progB = tokenProg ∨ progB = progA ∨ progB = progB0) ∧
-          (CurveLayout s a0 auth mintA mintB vaultA vaultB sysProg tokenProg progA0 progB0 creator creatorA ix.ptr →
-            CurveDone s s' a0 auth mintA mintB vaultA vaultB sysProg tokenProg progA progB creator creatorA progId
-              ix.ptr))) := by
+    (h : entrypoint input s = .ok u s') : EntrypointDone input s s' := by
   obtain ⟨n, a0, ix, progId, hp, hop⟩ := entrypoint_op h
   have same : ∀ {n' a0' ix' progId'}, Input.parseIxOnly input s = .ok (n', a0', ix', progId') s →
       n' = n ∧ a0' = a0 ∧ ix' = ix ∧ progId' = progId := by
@@ -147,6 +154,7 @@ theorem entrypoint_ok {input : Ptr} {s s' : SvmState} {u : Unit}
     rw [hp] at hp'
     simp only [SvmStep.ok.injEq, Prod.mk.injEq] at hp'
     exact ⟨hp'.1.1.symm, hp'.1.2.1.symm, hp'.1.2.2.1.symm, hp'.1.2.2.2.symm⟩
+  unfold EntrypointDone
   refine ⟨n, a0, ix, progId, hp, ?_⟩
   have hcases : s.readU8 ix.ptr = 0 ∨ s.readU8 ix.ptr = 1 ∨ s.readU8 ix.ptr = 2 ∨ s.readU8 ix.ptr = 3 ∨
       s.readU8 ix.ptr = 4 := by
