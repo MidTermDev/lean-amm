@@ -69,8 +69,9 @@ proven:
 		$${p##*:} > Spec/Built/$${p##*:}.lean; done
 	$(LAKE) build Spec
 
-AUTO = Examples.Noop:noop Examples.Counter:counter Examples.HashCheck:hashcheck \
-	RefProgs.CallTest:calltest RefProgs.MulDivTest:muldivtest
+AUTO = Examples.Noop:noop Examples.Counter:counter Examples.HashCheck:hashcheck Examples.Vault:vault \
+	RefProgs.CallTest:calltest RefProgs.MulDivTest:muldivtest RefProgs.ZeroTest:zerotest \
+	RefProgs.WalkTest:walktest
 autoproof:
 	$(LAKE) build Examples RefProgs
 	mkdir -p build/lsvm/build Spec/Auto

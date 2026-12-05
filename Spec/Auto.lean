@@ -1,6 +1,14 @@
 import Spec.MulDiv
 import Spec.Tactics
 import Spec.AutoMem
+import Spec.KeyEq
+import Spec.ZeroWords
+import Spec.SkipCall
+import Spec.Alu32
+import Spec.Layout
+import Spec.Far
+import Spec.RefinesOn
+import Kit.Checks
 
 /-!
 # Refinement proofs written by a tactic
@@ -17,10 +25,6 @@ set_option linter.unusedSimpArgs false
 
 namespace Spec
 open LeanSVM Lean Meta Elab Tactic
-
-theorem halts_congr_reg {is : Array Insn} {r r' : Nat → UInt64} {pc : Nat} {f : List Frame} {e : SvmState} {o : Out}
-    (hr : ∀ i, r i = r' i) (h : Halts is ⟨r, pc, f, e⟩ o) : Halts is ⟨r', pc, f, e⟩ o := by
-  rw [← funext hr]; exact h
 
 /-- lean-svm's account walk as one step: the loop at `pc` leaves to `exit` with N zero, the cursor C where
 `skipAccounts` ends and the scratch T anything. -/
@@ -65,6 +69,66 @@ theorem skip_loop_set {is : Array Insn} {pc exit N T C : Nat} (hl : SkipLoopAt i
       refine ⟨t, halts_congr_reg (fun i => ?_) hh⟩
       by_cases a : i = C <;> by_cases b : i = T <;> by_cases c : i = N <;> simp_all [set, skipV, nextAcc]
 
+/-- lean-svm's account walk in its other shape (14 instructions: the stride added to the cursor, then copied). -/
+def SkipLoop2At (is : Array Insn) (pc exit N T C : Nat) : Prop :=
+  is.getD pc .bad = .jmp true 0x10 N (.imm 0) exit ∧
+  is.getD (pc + 1) .bad = .load 1 T C 0 ∧
+  is.getD (pc + 2) .bad = .jmp true 0x10 T (.imm 0xff) (pc + 6) ∧
+  is.getD (pc + 3) .bad = .alu true 0xb0 T (.reg C) ∧
+  is.getD (pc + 4) .bad = .alu true 0x0 T (.imm 8) ∧
+  is.getD (pc + 5) .bad = .ja (pc + 11) ∧
+  is.getD (pc + 6) .bad = .load 8 T C 0x50 ∧
+  is.getD (pc + 7) .bad = .alu true 0x0 T (.imm 0x2867) ∧
+  is.getD (pc + 8) .bad = .alu true 0x50 T (.imm 0xfffffffffffffff8) ∧
+  is.getD (pc + 9) .bad = .alu true 0x0 C (.reg T) ∧
+  is.getD (pc + 10) .bad = .alu true 0xb0 T (.reg C) ∧
+  is.getD (pc + 11) .bad = .alu true 0x0 N (.imm 0xffffffffffffffff) ∧
+  is.getD (pc + 12) .bad = .alu true 0xb0 C (.reg T) ∧
+  is.getD (pc + 13) .bad = .ja pc
+
+/-- The same for the walk's other shape (`SkipLoop2At`): the loop at `pc` leaves to `exit` with N zero, the cursor C where
+`skipAccounts` ends and the scratch T anything. -/
+theorem skip_loop_set2 {is : Array Insn} {pc exit N T C : Nat} (hl : SkipLoop2At is pc exit N T C)
+    (hNT : N ≠ T) (hNC : N ≠ C) (hTC : T ≠ C) {o : Out} :
+    ∀ (reg : Nat → UInt64) (frames : List Frame) (env : SvmState), Halts is ⟨reg, pc, frames, env⟩ o →
+    ∃ t s, skipV env (reg C) (reg N).toNat = s ∧ Halts is ⟨set (set (set reg N 0) T t) C s, exit, frames, env⟩ o := by
+  suffices h : ∀ reg frames env, Halts is ⟨reg, pc, frames, env⟩ o →
+      ∃ t, Halts is ⟨set (set (set reg N 0) T t) C (skipV env (reg C) (reg N).toNat), exit, frames, env⟩ o from
+    fun reg frames env hh => let ⟨t, h'⟩ := h reg frames env hh; ⟨t, _, rfl, h'⟩
+  suffices ∀ n reg frames env, (reg N).toNat = n → Halts is ⟨reg, pc, frames, env⟩ o →
+      ∃ t, Halts is ⟨set (set (set reg N 0) T t) C (skipV env (reg C) n), exit, frames, env⟩ o from
+    fun reg frames env => this _ reg frames env rfl
+  obtain ⟨h0, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13⟩ := hl
+  have hTN := hNT.symm; have hCN := hNC.symm; have hCT := hTC.symm
+  intro n
+  induction n with
+  | zero =>
+    intro reg frames env hr h
+    have hz : reg N = 0 := UInt64.toNat_inj.mp (by simpa using hr)
+    rw [halts_iff] at h
+    simp [step, h0, Src.get, jumpTaken, hz] at h
+    refine ⟨reg T, halts_congr_reg (fun i => ?_) h⟩
+    by_cases a : i = C <;> by_cases b : i = T <;> by_cases c : i = N <;> simp_all [set, skipV]
+  | succ n ih =>
+    intro reg frames env hr h
+    have hz : reg N ≠ 0 := by intro e; rw [e] at hr; simp at hr
+    have hdup := u8_toUInt64_eq (env.readU8 (reg C)) 255 (by decide)
+    have hn : (reg N + 18446744073709551615).toNat = n := by
+      rw [UInt64.toNat_add]; have := (reg N).toNat_lt; simp; omega
+    by_cases hd : env.readU8 (reg C) = 0xFF
+    · have hd' : (env.readU8 (reg C)).toUInt64 = 255 := hdup.mpr hd
+      iterate 11 (rw [halts_iff] at h; simp [step, set, load, Src.get, alu64, jumpTaken, hz, hd', h0, h1, h2, h3,
+        h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, hNT, hNC, hTC, hTN, hCN, hCT, Nat.add_assoc] at h)
+      obtain ⟨t, hh⟩ := ih _ frames env (by simpa [set, hNT, hNC] using hn) h
+      refine ⟨t, halts_congr_reg (fun i => ?_) hh⟩
+      by_cases a : i = C <;> by_cases b : i = T <;> by_cases c : i = N <;> simp_all [set, skipV, nextAcc, UInt64.add_comm]
+    · have hd' : (env.readU8 (reg C)).toUInt64 ≠ 255 := fun e => hd (hdup.mp e)
+      iterate 9 (rw [halts_iff] at h; simp [step, set, load, Src.get, alu64, jumpTaken, hz, hd', h0, h1, h2, h3,
+        h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, hNT, hNC, hTC, hTN, hCN, hCT, Nat.add_assoc] at h)
+      obtain ⟨t, hh⟩ := ih _ frames env (by simpa [set, hNT, hNC] using hn) h
+      refine ⟨t, halts_congr_reg (fun i => ?_) hh⟩
+      by_cases a : i = C <;> by_cases b : i = T <;> by_cases c : i = N <;> simp_all [set, skipV, nextAcc, UInt64.add_comm]
+
 /-- `x - k` as the build computes it, `x + (2^64 - k)`. -/
 theorem sub_lit (x : UInt64) (k : Nat) :
     x - (no_index (OfNat.ofNat k : UInt64)) = x + UInt64.ofNat (2 ^ 64 - k % 2 ^ 64) := by
@@ -107,20 +171,28 @@ theorem lt_of_not_le' {a b : UInt64} (h : ¬ a ≤ b) : b < a := UInt64.not_le.m
 
 theorem pure_eq {α : Type} (a : α) : (Pure.pure a : SolanaM α) = SolanaM.pure a := id rfl
 
+/-- A byte widened is below 256: a test of it against a larger number is settled. -/
+theorem u8_toU64_gt (x : UInt8) (k : UInt64) (h : 255 ≤ k.toNat) : (k < x.toUInt64) = False := by
+  apply propext; constructor
+  · intro e; rw [UInt64.lt_iff_toNat_lt] at e; simp at e; have := x.toNat_lt; omega
+  · intro e; exact e.elim
+
 /-- lean-svm's library as the source runs it: definitions unfolded, and theorems. -/
 def libDefs : Array Name := #[``SolanaM.runEntry, ``SolanaM.pure, ``SolanaM.require, ``SolanaM.fail,
   ``rawLoadU8, ``rawLoadU16, ``rawLoadU32, ``rawLoadU64, ``rawStoreU8, ``rawStoreU16, ``rawStoreU32, ``rawStoreU64,
   ``loadU8, ``loadU16, ``loadU32, ``loadU64, ``storeU8, ``storeU16, ``storeU32, ``storeU64, ``stackAlloc,
-  ``rawStackAlloc, ``checkedAdd64, ``checkedSub64, ``pubkeyEq, ``LeanSVM.log, ``sysLog, ``sha256, ``sysSha256,
+  ``rawStackAlloc, ``checkedAdd64, ``checkedSub64, ``LeanSVM.log, ``sysLog, ``sha256, ``sysSha256,
   ``getClock, ``sysGetClock, ``memset, ``sysMemset, ``sysMemset.loop, ``memcpy, ``sysMemcpy, ``sysMemcpy.loop,
   ``sysMemcmp, ``inputStart, ``nextAcc, ``Input.parse1, ``Input.parse2, ``Input.parse3, ``Input.parse4,
   ``Input.parseIxOnly, ``Input.numAccounts, ``Input.firstAccount, ``AccountView.isWritable, ``AccountView.isSigner,
   ``AccountView.ownerPtr, ``AccountView.keyPtr, ``AccountView.dataPtr, ``AccountView.dataLen, ``AccountView.lamports,
   ``AccountView.setLamports, ``AccountView.readDataU8, ``AccountView.readDataU64, ``AccountView.writeDataU8,
   ``AccountView.writeDataU64, ``ABI.accIsWritableOffset, ``ABI.accIsSignerOffset, ``ABI.accOwnerOffset,
-  ``ABI.accKeyOffset, ``ABI.accDataLenOffset, ``ABI.accDataOffset, ``ABI.accLamportsOffset, ``Err.notEnoughAccountKeys, ``store, ``Kit.MD.mulDiv64]
+  ``ABI.accKeyOffset, ``ABI.accDataLenOffset, ``ABI.accDataOffset, ``ABI.accLamportsOffset, ``Err.notEnoughAccountKeys, ``store, ``Kit.MD.mulDiv64,
+  ``Input.parseStrict1, ``Input.parseStrict2, ``AccountView.requireNonDup, ``ABI.nonDupMarker, ``Kit.requireSigner,
+  ``Kit.requireWritable, ``Kit.requireKey, ``Kit.requireOwner, ``Kit.requireDistinct]
 
-def libThms : Array Name := #[``pure_eq, ``Kit.MD.slow_eq, `Spec.slow_sp, ``solanaBind_apply, ``andThen_ok, ``andThen_err, ``UInt64.not_lt, ``UInt64.not_le,
+def libThms : Array Name := #[``pure_eq, ``zeroWords_apply, ``u8_toU64_gt, ``alu32_add, ``alu32_mul, ``pubkeyEq_eq, ``Kit.MD.slow_eq, `Spec.slow_sp, ``solanaBind_apply, ``andThen_ok, ``andThen_err, ``UInt64.not_lt, ``UInt64.not_le,
   ``UInt64.add_assoc, ``UInt64.add_comm, ``add_left_comm', ``fold_lits, ``sub_lit, ``UInt64.toNat_add,
   ``nextCursor_eq, ``skipAccounts_eq']
 
@@ -132,6 +204,14 @@ def addUnfold (thms : SimpTheorems) (n : Name) : MetaM SimpTheorems := do
   let ci ← getConstInfo e
   let pf := mkApp2 (mkConst ``id [.zero]) ci.type (mkConst e (ci.levelParams.map mkLevelParam))
   thms.add (.other n) ci.levelParams.toArray pf
+
+/-- A generalized register that turned out a numeral on this path (`hj : 1 = c`): `c` replaced by it. -/
+partial def substLits (g : MVarId) : MetaM MVarId := g.withContext do
+  for d in ← getLCtx do
+    if let some (_, l, r) := d.type.eq? then
+      if r.isFVar && l.isAppOfArity ``OfNat.ofNat 3 then
+        if let some g' ← (try some <$> subst g d.fvarId catch _ => pure none) then return ← substLits g'
+  return g
 
 /-- The source run along the goal's path, with the build's facts (the hypotheses). -/
 def evalSrc (ns : Name) (g : MVarId) : MetaM (Option MVarId) := g.withContext do
@@ -155,20 +235,79 @@ def evalSrc (ns : Name) (g : MVarId) : MetaM (Option MVarId) := g.withContext do
   let (r, _) ← simpGoal g ctx (simprocs := #[← Simp.getSimprocs])
   return r.map (·.2)
 
-/-- A generalized register that turned out a numeral on this path (`hj : 1 = c`): `c` replaced by it. -/
-partial def substLits (g : MVarId) : MetaM MVarId := g.withContext do
+/-- A cursor kept as a variable: `hj : (if s.readU8 … = 255 then … else …) = c`. -/
+def isCursorFact (ty : Expr) : Bool :=
+  match ty.eq? with
+  | some (_, l, r) => r.isFVar && l.isAppOfArity ``ite 5
+  | none => false
+
+/-- The cursor facts rewritten by the other facts (as the source's own cursors will be, so that they still match
+when the source computes them). -/
+def normCursors (g : MVarId) : MetaM MVarId := g.withContext do
+  let mut thms ← getSimpTheorems
+  for n in #[``UInt64.add_assoc, ``UInt64.add_comm, ``add_left_comm', ``fold_lits] do thms ← thms.addConst n
+  let mut cs := #[]
   for d in ← getLCtx do
-    if let some (_, l, r) := d.type.eq? then
-      if r.isFVar && l.isAppOfArity ``OfNat.ofNat 3 then
-        if let some g' ← (try some <$> subst g d.fvarId catch _ => pure none) then return ← substLits g'
-  return g
+    if d.isImplementationDetail || !(← isProp d.type) then continue
+    if isCursorFact (← instantiateMVars d.type) then cs := cs.push d.fvarId
+    else thms ← thms.add (.fvar d.fvarId) #[] d.toExpr
+  if cs.isEmpty then return g
+  let ctx ← Simp.mkContext (config := { implicitDefEqProofs := false }) (simpTheorems := #[thms])
+    (congrTheorems := ← getSimpCongrTheorems)
+  let (r, _) ← simpGoal g ctx (simprocs := #[← Simp.getSimprocs]) (fvarIdsToSimp := cs)
+  return (r.map (·.2)).getD g
+
+/-- `Far …` from the layout facts: as naturals, by `omega`. -/
+macro "far_tac" : tactic => `(tactic| (unfold Far; simp only [UInt64.toNat_add, UInt64.reduceToNat, Nat.reducePow,
+  Nat.reduceMod, Nat.add_mod_mod, Nat.mod_add_mod] at *; omega))
+
+set_option hygiene false in
+/-- Under `InputLaidOut` (`RefinesOn`): where the build's account walk ended (`hs : skipV s c m = w`, `c` the cursor
+after the first account), the instruction data lies past the first account's data (`ix_above`); then every read past
+a write that the numbers keep apart sees the memory before it. -/
+def layoutFacts : TacticM Unit := withMainContext do
+  let lctx ← getLCtx
+  let ds ← lctx.getFVarIds.toList.filterMapM fun f => do
+    let d := lctx.get! f
+    if d.isImplementationDetail then return none
+    return some (d, ← instantiateMVars d.type)
+  let some (hP, _) := ds.find? (·.2.isAppOf ``InputLaidOut) | return
+  for (d, ty) in ds do
+    let some (_, l, w) := ty.eq? | continue
+    unless l.isAppOfArity ``skipV 3 && w.isFVar do continue
+    let c := l.getArg! 1
+    let some (hj, _) := ds.find? (fun (_, t) => match t.eq? with
+      | some (_, el, er) => er == c && el.isAppOfArity ``ite 5
+      | none => false) | continue
+    let s ← Term.exprToSyntax (l.getArg! 0)
+    let cS ← Term.exprToSyntax c
+    let hjS := mkIdent hj.userName; let hPS := mkIdent hP.userName; let dS := mkIdent d.userName
+    let st ← saveState
+    try
+      runT `(tactic| have hc0 : skipV $s 0x400000008 1 = $cS := by
+        rw [← $hjS:ident]; show nextAcc _ _ = _; unfold nextAcc; simp [UInt64.add_comm])
+      runT `(tactic| have hix := ix_above $hPS:ident hc0 $dS:ident
+        (by have := UInt64.toNat_lt (($s).readU64 0x400000000)
+            simp only [UInt64.toNat_add, UInt64.reduceToNat, ← UInt64.toNat_inj] at *; omega) (by decide))
+      runT `(tactic| (simp only [InRegion, *] at hix; obtain ⟨hix1, hix2, hix3⟩ := hix; clear hc0))
+      runT `(tactic| try simp (disch := far_tac) only [r8_w8_far, r8_w16_far, r8_w32_far, r8_w64_far, r16_w8_far, r16_w16_far, r16_w32_far, r16_w64_far,
+        r32_w8_far, r32_w16_far, r32_w32_far, r32_w64_far, r64_w8_far, r64_w16_far, r64_w32_far, r64_w64_far] at *)
+      return
+    catch _ => st.restore
 
 set_option hygiene false in
 /-- At an exit: the source run on the same memory, evaluated in order along the path the build took; where the
 build's facts do not settle a test of the source (it compares in another order), both ways are taken. -/
-def srcLeaf (ns : Ident) (evalOnly : Bool) : TacticM Unit := do
-  -- the cursors kept as variables while stepping, put back: the source computes them the same way
-  runT `(tactic| try subst_vars)
+def srcLeafWith (ns : Ident) (evalOnly subst : Bool) : TacticM Unit := do
+  let laid ← withMainContext do
+    return (← getLCtx).any fun d => d.userName == `hix1
+  -- the cursors kept as variables while stepping (`hj : (if …) = c`): first left so, the source's own cursor
+  -- rewritten to `c` as it is computed (else every account's cursor holds the ones before it, twice over);
+  -- failing that, put back
+  layoutFacts
+  if subst then runT `(tactic| try subst_vars)
+  -- (an exit code `hc : 17179869184 = r0` put in, never used as a rewrite of that numeral)
+  else replaceMainGoal [← normCursors (← substLits (← getMainGoal))]
   -- sums in one order on both sides (the build's facts first, then the source evaluated with them)
   runT `(tactic| try simp (config := { decide := true }) only [UInt64.add_assoc, UInt64.add_comm, add_left_comm',
     fold_lits, sub_lit, UInt64.toNat_add, ite_eq_left_iff, ite_eq_right_iff, imp_false, nextAcc, Nat.reducePow, Nat.reduceMod, Nat.reduceSub, Nat.reduceAdd, UInt64.reduceOfNat, UInt64.reduceAdd,
@@ -179,6 +318,9 @@ def srcLeaf (ns : Ident) (evalOnly : Bool) : TacticM Unit := do
     | fuel + 1, g => do
       let some g ← (try evalSrc ns.getId g catch _ => pure (some g)) | return []
       setGoals [g]
+      if laid then runT `(tactic| try simp (disch := far_tac) only [r8_w8_far, r8_w16_far, r8_w32_far, r8_w64_far, r16_w8_far, r16_w16_far, r16_w32_far, r16_w64_far,
+        r32_w8_far, r32_w16_far, r32_w32_far, r32_w64_far, r64_w8_far, r64_w16_far, r64_w32_far, r64_w64_far] at ⊢)
+      let [g] ← getUnsolvedGoals | return ← getUnsolvedGoals
       let some c ← headIte | return [g]
       let (g1, g2) ← g.byCases c `hc
       return (← go fuel g1.mvarId) ++ (← go fuel g2.mvarId)
@@ -204,6 +346,14 @@ def srcLeaf (ns : Ident) (evalOnly : Bool) : TacticM Unit := do
       UInt64.toNat_ofNat, ← UInt64.toNat_inj] at *; omega))
     left := left ++ (← getUnsolvedGoals)
   setGoals left.toList
+
+/-- At an exit: the source run and compared, the cursors kept as variables; failing that, put back. -/
+def srcLeaf (ns : Ident) (evalOnly : Bool) : TacticM Unit := do
+  let s ← saveState
+  try
+    srcLeafWith ns evalOnly false
+    unless evalOnly || (← getUnsolvedGoals).isEmpty do throwError "left"
+  catch _ => s.restore; srcLeafWith ns evalOnly true
 
 elab "src_leaf " ns:ident : tactic => srcLeaf ns false
 /-- The source evaluated only (for looking at what a leaf leaves). -/
@@ -338,7 +488,7 @@ set_option hygiene false in
 /-- One instruction of the build, at `h`. -/
 def stepTac : TacticM Unit := do
   runT `(tactic| (rw [halts_iff] at h; simp [step, load, store,
-    Src.get, alu64, mov32_ones, jumpTaken, syscall, sysSha256, sysGetClock] at h))
+    Src.get, alu64, mov32_ones, jumpTaken, syscall, sysSha256, sysGetClock, sysMemcmp] at h))
   -- a path that would fault (a division by zero): what avoids it
   let ty ← withMainContext do
     let some d := (← getLCtx).findFromUserName? `h | return none
@@ -388,7 +538,7 @@ def genIte : TacticM Unit := withMainContext do
 set_option hygiene false in
 /-- Step every goal's run until it exits (or reaches `stop`): account walks by their `SkipLoopAt` facts,
 branches that meet again (`joins`: branch ↦ meeting point) by `halts_join`, other branches split. -/
-partial def symGoals (loops : Array (Nat × Term)) (calls : Array (Nat × Term × Term)) (joins : Array (Nat × Nat)) (stop : Option Nat) : TacticM Unit := do
+partial def symGoals (loops : Array (Nat × Term × Name)) (calls : Array (Nat × Term × Term)) (joins : Array (Nat × Nat)) (stop : Option Nat) : TacticM Unit := do
   let mut acc := #[]
   for g in ← getUnsolvedGoals do
     setGoals [g]
@@ -415,8 +565,45 @@ where
         runT `(tactic| all_goals try obtain rfl := slow_err hm)
         runT `(tactic| all_goals try simp only at h)
         symGoals loops calls joins stop
-      else if let some (_, l) := loops.find? (·.1 == pc) then
-        runT `(tactic| have h' := skip_loop_set $l (by decide) (by decide) (by decide) _ _ _ h)
+      else if let some (_, l, ``ZeroLoopAt) := loops.find? (·.1 == pc) then
+        -- lean-svm's zeroWords loop: the memory `zw`, in one step
+        runT `(tactic| have h' := zero_loop $l (by decide) _ _ _ h)
+        runT `(tactic| clear h)
+        runT `(tactic| obtain ⟨_, _, h⟩ := h')
+        runT `(tactic| simp only [Nat.reduceAdd, R_0, R_1, R_2, R_3, R_4, R_5, R_6, R_7, R_8, R_9, R_10,
+          set_R_0, set_R_1, set_R_2, set_R_3, set_R_4, set_R_5, set_R_6, set_R_7, set_R_8, set_R_9, set_R_10] at h)
+        symOne
+      else if let some (_, l, ``NextCallAt) := loops.find? (·.1 == pc) then
+        -- a call of the compiled `nextCursor`: its result, a cursor variable
+        runT `(tactic| have h' := next_call $l (by decide) _ _ _ (by simp) h)
+        runT `(tactic| clear h)
+        runT `(tactic| obtain ⟨_, _, h⟩ := h')
+        runT `(tactic| simp only [R_0, R_1, R_2, R_3, R_4, R_5, R_6, R_7, R_8, R_9, R_10, set_R_0, set_R_1, set_R_2,
+          set_R_3, set_R_4, set_R_5, set_R_6, set_R_7, set_R_8, set_R_9, set_R_10, nextAcc, Nat.reduceAdd] at h)
+        genIte
+        symOne
+      else if let some (_, l, ``SkipCallFact) := loops.find? (·.1 == pc) then
+        -- lean-svm's walk calling `nextCursor`: as one step
+        runT `(tactic| have h' := skip_call ($l).1 ($l).2 (by decide) _ _ _ (by simp) h)
+        runT `(tactic| clear h)
+        runT `(tactic| obtain ⟨_, _, _, _, hs, h⟩ := h')
+        runT `(tactic| try simp only [R_0, R_1, R_2, R_3, R_4, R_5, R_6, R_7, R_8, R_9, R_10] at hs)
+        runT `(tactic| try simp only [set_R_0, set_R_1, set_R_2, set_R_3, set_R_4, set_R_5, set_R_6, set_R_7, set_R_8,
+          set_R_9, set_R_10] at h)
+        symOne
+      else if let some (_, l, ``KeyEqAt) := loops.find? (·.1 == pc) then
+        -- lean-svm's key comparison: its flag, `keyEqB`, in one step
+        runT `(tactic| have h' := key_eq $l (by decide) h)
+        runT `(tactic| clear h)
+        runT `(tactic| obtain ⟨_, _, _, _, _, h⟩ := h')
+        runT `(tactic| simp only [Nat.reduceAdd, UInt64.add_zero, R_0, R_1, R_2, R_3, R_4, R_5, R_6, R_7, R_8, R_9, R_10,
+          set_R_0, set_R_1, set_R_2, set_R_3, set_R_4, set_R_5, set_R_6, set_R_7, set_R_8, set_R_9, set_R_10] at h)
+        symOne
+      else if let some (_, l, k) := loops.find? (·.1 == pc) then
+        if k == ``SkipLoop2At then
+          runT `(tactic| have h' := skip_loop_set2 $l (by decide) (by decide) (by decide) _ _ _ h)
+        else
+          runT `(tactic| have h' := skip_loop_set $l (by decide) (by decide) (by decide) _ _ _ h)
         runT `(tactic| clear h)
         runT `(tactic| obtain ⟨_, _, hs, h⟩ := h')
         runT `(tactic| try simp only [R_0, R_1, R_2, R_3, R_4, R_5, R_6, R_7, R_8, R_9, R_10] at hs)
@@ -448,7 +635,6 @@ where
     setGoals (← rest.filterM fun g => not <$> g.isAssigned).toList
     runT `(tactic| (clear h; have h := h'; clear h'))
     runT `(tactic| try simp only [Rite_R, ite_self] at h)
-    -- a flag (`pubkeyEq`'s result) is better split on: its paths' facts settle the source's tests
     genIte
 
 
@@ -462,20 +648,23 @@ elab_rules : tactic
       return (q, (⟨sl⟩ : Term), (⟨dl⟩ : Term))
     let loops ← ls.getElems.mapM fun l => do
       let ty ← instantiateMVars (← inferType (← Term.elabTerm l none))
-      let some pc := (ty.getArg! 1).nat? | throwError "not a SkipLoopAt fact: {l}"
-      return (pc, (⟨l⟩ : Term))
+      let some pc := (ty.getArg! 1).nat? | throwError "not a SkipLoopAt, KeyEqAt or ZeroLoopAt fact: {l}"
+      return (pc, (⟨l⟩ : Term), ty.getAppFn.constName?.getD .anonymous)
     symGoals loops cs (bs.zip js |>.map fun (b, j) => (b.getNat, j.getNat)) (u.map (·.getNat))
 
 /-- `Refines Built.b src`, by `auto_sym` from the build's entry, then `src_leaf` at each exit. -/
-syntax "refine_auto " ident ident "[" term,* "]" "[" (num " => " num),* "]" (" calls " "[" (term:max term:max),* "]")? :
-  tactic
+syntax "refine_auto " ident ident "[" term,* "]" "[" (num " => " num),* "]" (" calls " "[" (term:max term:max),* "]")?
+  (" laid_out")? : tactic
 set_option hygiene false in
 macro_rules
-  | `(tactic| refine_auto $b $ns [$ls,*] [$[$bs => $js],*] $[calls [$[$ss $ds],*]]?) => do
+  | `(tactic| refine_auto $b $ns [$ls,*] [$[$bs => $js],*] $[calls [$[$ss $ds],*]]? $[laid_out%$lo]?) => do
     let entry := mkIdent (`Spec.Built ++ (b.getId.appendAfter "_entry"))
     let insns := mkIdent (`Spec.Built ++ (b.getId.appendAfter "_insns"))
     let ss := ss.getD #[]; let ds := ds.getD #[]
-    `(tactic| (apply refines_of_halts; intro env env' r0 hl h; have hsp := hl.2; clear hl
+    -- `Refines`, or with ` laid_out`, `RefinesOn InputLaidOut`
+    let start ← if lo.isSome then `(tactic| (apply refinesOn_of_halts; intro env env' r0 hl hP h))
+      else `(tactic| (apply refines_of_halts; intro env env' r0 hl h))
+    `(tactic| ($start:tactic; have hsp := hl.2; clear hl
                simp only [start, $entry:ident, start_R] at h; rw [$insns:ident] at h
                auto_sym [$ls,*] [$[$bs => $js],*] calls [$[$ss $ds],*]
                all_goals (obtain ⟨rfl, rfl⟩ := h; src_leaf $ns)))
