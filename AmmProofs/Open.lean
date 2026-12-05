@@ -645,7 +645,7 @@ theorem openCurve_ok {a0 : AccountView} {progId ixPtr ixLen : UInt64} {s s' : Sv
     exact F2 x (by omega) o1 o2
 
 set_option linter.unusedSimpArgs false in
-/-- The deployed program's entrypoint: a successful run whose instruction is byte 0 parsed its input without
+/-- The AMM's entrypoint (`LeanAmm.entrypoint`): a successful run whose instruction is byte 0 parsed its input without
 changing anything, and then did what `openPool_ok` says. -/
 theorem entrypoint_openPool {input : Ptr} {s s' : SvmState} {u : Unit}
     (hA0 : AllocateZeroSpec s.cpiHandler)
@@ -668,7 +668,7 @@ theorem entrypoint_openPool {input : Ptr} {s s' : SvmState} {u : Unit}
   obtain ⟨_, s3, h6, h7⟩ := bind_ok h5; obtain ⟨-, hs⟩ := require_ok h6; rw [hs] at h7
   exact openPool_ok hA0 h7
 
-/-- The deployed program's entrypoint: a successful run whose instruction is byte 4 parsed its input without
+/-- The AMM's entrypoint (`LeanAmm.entrypoint`): a successful run whose instruction is byte 4 parsed its input without
 changing anything, and then did what `openCurve_ok` says. -/
 theorem entrypoint_openCurve {input : Ptr} {s s' : SvmState} {u : Unit}
     (hA0 : AllocateZeroSpec s.cpiHandler)

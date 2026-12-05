@@ -634,7 +634,7 @@ theorem deposit_ok {a0 : AccountView} {progId ixPtr ixLen : UInt64} {s s' : SvmS
     exact ⟨by simpa using hz, shares, payA, payB, nA, nB, nS, e1, e2, e3, e4, e5, e6, e7, e8, e9, e10, e11,
       depositTail_ok hT1 hT2 hM hl hMA hMB htok hkA hkB hpa hpb F1h F1lo F1hi F1 h⟩
 
-/-- The deployed program's entrypoint: a successful run whose instruction is byte 1 parsed its input without
+/-- The AMM's entrypoint (`LeanAmm.entrypoint`): a successful run whose instruction is byte 1 parsed its input without
 changing anything, and then did what `deposit_ok` says. -/
 theorem entrypoint_deposit {input : Ptr} {s s' : SvmState} {u : Unit}
     (hT1 : TransferCheckedSpecFor MintHarmless s.cpiHandler tokenProgramKey)
@@ -663,7 +663,7 @@ theorem entrypoint_deposit {input : Ptr} {s s' : SvmState} {u : Unit}
   obtain ⟨_, s3, h6, h7⟩ := bind_ok h5; obtain ⟨-, hs⟩ := require_ok h6; rw [hs] at h7
   exact deposit_ok hT1 hT2 hM h7
 
-/-- The deployed program's entrypoint: a successful run whose instruction is byte 3 parsed its input without
+/-- The AMM's entrypoint (`LeanAmm.entrypoint`): a successful run whose instruction is byte 3 parsed its input without
 changing anything, and then did what `withdraw_ok` says. -/
 theorem entrypoint_withdraw {input : Ptr} {s s' : SvmState} {u : Unit}
     (hT1 : TransferCheckedSpecFor MintHarmless s.cpiHandler tokenProgramKey)

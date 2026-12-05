@@ -3,8 +3,13 @@ import AmmProofs.Open
 /-!
 # The live AMM, every successful run: what is proven, and on what assumptions
 
-`entrypoint_ok` is about `LeanAmm.entrypoint`, the function the deployed program is compiled from (nothing in
-`LeanAmm/` is changed by these proofs; the build's sha256 is the deployed one). For every run of it that
+`entrypoint_ok` is about `LeanAmm.entrypoint`, the function `build/lean_amm.so` is compiled from (nothing in
+`LeanAmm/` is changed by these proofs). That build's sha256 is
+`c4f6e7e839035d6678a063f2bd9044472736e1db6e0ce46c183dd3bae0cfb48a`, and `Spec.Amm.amm_refines_cpi` is about its
+instruction words. The proofs say something of a deployed program only when its bytes are this build's:
+`make onchain PROGRAM=<address>` rebuilds it and compares it with the program's bytes on chain. (On 2026-12-05 it
+matched mainnet's `AMXwyCL9aEBrbEWdMEi1ro89VCwPhNrQPdeRkGCf9n8E`, whose verified build is at commit 99d1f2d; an
+upgrade changes that, so re-run it.) For every run of it that
 succeeds, from any machine state `s` to `s'`: the input was parsed without changing anything, the instruction
 byte was 0 (open a pool), 1 (deposit), 2 (swap), 3 (withdraw) or 4 (open a curve), and, given where the loader
 put the accounts, what that instruction did is exactly its `…Done` property:
@@ -96,7 +101,7 @@ theorem entrypoint_op {input : Ptr} {s s' : SvmState} {u : Unit} (h : entrypoint
           · rename_i e; simp at e; subst e; decide
           · cases h5
 
-/-- **Every successful run of the deployed AMM.** Under the handler specs (see the module doc), the run parsed its
+/-- **Every successful run of the AMM's source (`LeanAmm.entrypoint`).** Under the handler specs (see the module doc), the run parsed its
 input without changing anything, and its instruction is an opening, a deposit, a swap, a withdrawal or a curve
 opening, which did exactly what its `…Done` property says, given where the loader put its accounts. -/
 theorem entrypoint_ok {input : Ptr} {s s' : SvmState} {u : Unit}
