@@ -45,7 +45,8 @@ prove)
   thms=$(sed -n 's/^theorem \([^ ]*\).*/\1/p' Program.lean)
   [ -n "$thms" ] || die "no theorem in Program.lean"
   { echo "import Program"; for t in $thms; do echo "#print axioms Program.$t"; done; } > build/Axioms.lean
-  lake env lean build/Axioms.lean | tee build/axioms.txt
+  lake env lean build/Axioms.lean > build/axioms.txt || { cat build/axioms.txt; die "could not check the theorems"; }
+  cat build/axioms.txt
   bad=$(tr -d '\n' < build/axioms.txt | grep -o '\[[^]]*\]' | tr -d '[] ' | tr ',' '\n' |
     grep -vxE 'propext|Classical\.choice|Quot\.sound' || true)
   [ -z "$bad" ] || die "a theorem rests on more than Lean's three axioms: $bad"
@@ -70,7 +71,8 @@ prove)
   printf 'import Proof.%s\n#print axioms Spec.Auto.%s_refines\n' "$n" "$n" > build/prove/Axioms.lean
   lake env lean build/prove/Axioms.lean
   echo "bytecode: PROVEN. Spec.Auto.${n}_refines : Refines Built.$n Program.entrypoint (Proof/$n.lean): on every input"
-  echo "  on which build/$n.so finishes, Program.entrypoint exits with the same code and leaves the same bytes." ;;
+  echo "  on which build/$n.so finishes, Program.entrypoint exits with the same code and leaves the same bytes in the"
+  echo "  input region (the accounts and instruction data)." ;;
 deploy)
   so=build/$(name).so
   [ -f "$so" ] || die "no $so: lsk build first"
@@ -81,7 +83,7 @@ with the Solana CLI 4.x (older ones do not know sBPF v3, which lean-svm compiles
 
   solana-keygen new -o keys/deployer.json    # a fresh wallet, for this program only; fund it (keys/ is gitignored)
   solana-keygen new -o keys/program.json     # the program's address
-  solana rent $(wc -c < "$so" | tr -d ' ')                       # roughly what deploying it costs (twice the size is reserved)
+  solana rent $(wc -c < "$so" | tr -d ' ')                       # about the rent its account holds (the deployer pays it)
   solana program deploy $so --program-id keys/program.json \\
     --keypair keys/deployer.json --upgrade-authority keys/deployer.json -u $u
 
@@ -93,6 +95,7 @@ EOF
 verify)
   p=${2:-}
   [ -n "$p" ] || die "usage: lsk verify <PROGRAM> [RPC URL]"
+  n=$(name)
   v=$(sed -n 's/.*:v\{0,1\}//p' lean-toolchain)
   cat <<EOF
 lsk runs nothing here. Lean Verify (https://leanclient.app/verify) rebuilds the program from its public repository
@@ -100,7 +103,7 @@ in Docker and compares it with the bytes on chain, for Solscan's and the Explore
 project's root, with the repository pushed and public:
 
   alias lean-verify='docker run --rm -u "\$(id -u):\$(id -g)" -v "\$PWD:/build" ghcr.io/midtermdev/lean-verify:$v'
-  lean-verify init $(name) 'lake build && lake exe lean-svm build Program Program.entrypoint -o "\$OUT"'
+  lean-verify init $n 'lake build && lake exe lean-svm build Program Program.entrypoint -o "\$OUT"'
   lean-verify check $p${3:+ $3}      # builds here; when it matches the chain, prints the two solana-verify commands
   git add verify && git commit -m "Lean Verify" && git push
   # then run those two commands (solana-verify CLI, signed by the upgrade authority), and later:
