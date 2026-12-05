@@ -35,22 +35,30 @@ trusted.
 
 ## Programs
 
-| program | result |
-|---|---|
-| lean-svm Noop, Counter, HashCheck; RefProgs.CallTest | proven automatically |
-| lean-svm Vault | see the report in the commit log / below |
-| RefProgs.MulDivTest | see below |
-| CompilerRegression, Lending, DutchAuction, BondingCurve | not handled (below) |
+| program | result | check time |
+|---|---|---|
+| lean-svm Noop | proven automatically | 1 s |
+| lean-svm Counter | proven automatically | ~200 s |
+| lean-svm HashCheck (sha256, clock syscalls, stack buffers) | proven automatically | ~30 s |
+| RefProgs.CallTest (internal call, scratch at different stack addresses) | proven automatically | 1 s |
+| RefProgs.MulDivTest (mulDiv128Slow call, 64-step division loop) | proven automatically | 2 s |
+| lean-svm Vault | not yet: times out (below) | |
+| CompilerRegression, Lending, DutchAuction, BondingCurve | not handled (below) | |
 
 ## Not handled
 
+* **Vault**: three `pubkeyEq` checks compiled as early-exit chains whose paths meet again with the result in a
+  register that holds a leftover value on one path. Joined, that register is an `if` the source's word-by-word
+  tests cannot be read against cheaply; split instead, the paths multiply (~240 exits). Each exit is checked
+  (most in 6–50 s) but the whole exceeds 45 minutes. Needs a summary for the compiled `pubkeyEq` (like
+  `skip_loop_set`), turning the joined register into `if (pubkeyEq …) then 1 else 0`.
+* **CompilerRegression**: the build loads instruction data after it has stored into the first account's data,
+  which is the source's order only if the two do not overlap. That holds for every input the runtime lays out,
+  but `Refines` quantifies over every memory: the statement needs a layout hypothesis (`RefinesOn`), which the
+  generator does not yet write. Beyond that: 32-bit arithmetic (`alu32`, `sext32` against `UInt32` operations)
+  and inline memset (8-byte stores against the source's byte loop), `sol_memcmp_` over stack buffers written in
+  different widths.
 * **CPI** (Lending, DutchAuction, BondingCurve: token transfers, PDA-signed): the build and the source build the
   instruction and account infos in different stack buffers; the AMM's hand proof needed `CpiSeesContents` as a
-  hypothesis and a per-call refinement lemma (Spec/Amm). No automatic counterpart yet.
-* **Loops other than the account walk and mulDiv** (`zeroWords`, used by all three): would need a summary lemma
-  like `skip_loop_set`.
-* **Internal calls with branches** (`@[noinline]` handlers that return through several exits): the stepper inlines
-  calls; a callee with many paths multiplies the caller's paths.
-* **CompilerRegression**: 32-bit arithmetic (`alu32`, `sext32` against `UInt32` ops), inline memset (8-byte
-  stores against the source's byte loop), `sol_memcmp_` over stack buffers written in different widths. Needs
-  rewrite lemmas from 32-bit ALU forms to `UInt32` ops and a byte-level memory normal form.
+  hypothesis and a per-call refinement lemma (Spec/Amm). No automatic counterpart yet. They also use `zeroWords`
+  (a loop with no summary yet) and `@[noinline]` handlers with many exits, which the stepper inlines.
