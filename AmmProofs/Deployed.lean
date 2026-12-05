@@ -2,13 +2,15 @@ import AmmProofs.Summary
 import AmmSpec.Amm.AmmFinal
 
 /-!
-# The deployed bytes move exactly the right funds
+# Joining the bytecode proof to the source's entrypoint
 
 `bytecode_ok` joins the two halves of the AMM's proof. `Spec.Amm.amm_refines_cpi` says that a run of the build's
 instruction words (`Spec.Built.lean_amm`, from `build/lean_amm.so`, sha256 `c4f6e7e8…cfb48a`) that finishes returns
 the source's code and leaves the input region (the accounts) as the source does; `entrypoint_ok` says what every
 successful run of the source does (`EntrypointDone`). So: a run of the build that finishes with code 0 leaves the
-accounts exactly as a source run that satisfies `EntrypointDone` leaves them.
+accounts exactly as a source run that satisfies `EntrypointDone` leaves them. `EntrypointDone` as written says
+little about which accounts receive what (see the README's "Not proven"); what stands is `amm_refines_cpi`: the build
+behaves as the source.
 
 Joining needs one more fact, `nz_entry`: the source never fails with code 0 (every error it raises is a nonzero
 constant, or the nonzero code of a failed call), so code 0 means the source succeeded. Proven here by walking the
@@ -214,11 +216,10 @@ theorem nz_entry (input : Ptr) : NZ (LeanAmm.entrypoint input) := by unfold Lean
 
 
 open Spec Spec.Amm Kit LeanSVM.CPI in
-/-- **A run of the build that finishes with code 0 moves exactly the funds `EntrypointDone` says.** For an input
+/-- **A run of the build that finishes with code 0 leaves the accounts as the source does.** For an input
 with a valid layout and a handler meeting both theorems' hypotheses, a run of `build/lean_amm.so`'s instructions
 that exits with 0 leaves the input region (every account's bytes) as a successful run of `LeanAmm.entrypoint`
-does, and that run satisfies `EntrypointDone`: exactly the transfers, mints, burns and pool records of its
-instruction's `…Done` property, nothing else in the accounts. -/
+does, and that run satisfies `EntrypointDone` (which, as written, says little about which accounts receive what). -/
 theorem bytecode_ok {env env' : SvmState} {fuel : Nat}
     (hl : Loaded Built.lean_amm env) (hix : AmmIx env)
     (hH : CpiSeesContents env.cpiHandler) (hL : CpiLensBounded env.cpiHandler) (hK : CpiKeepsLens env.cpiHandler)

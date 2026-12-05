@@ -1,7 +1,7 @@
 # Lean AMM
 
-A constant-product market (x · y = k) on Solana, **written in Lean 4** and compiled to sBPF v3 by
-[lean-svm](https://github.com/aeyakovenko/lean-svm), with a market page that trades on it.
+A token exchange and launchpad on Solana mainnet, **written in Lean 4**: constant-product pools (x · y = k) and
+launch curves, compiled by [lean-svm](https://github.com/aeyakovenko/lean-svm).
 The app: **[amm.leanclient.app](https://amm.leanclient.app)**.
 
 - **No platform fee.** A pool's swap fee is fixed when it opens, from 0% to 10%, and stays in the pool.
@@ -66,15 +66,15 @@ associated token accounts; the LP mint is an SPL Token mint whose only minter is
 
 Three layers, with no `sorry`.
 
-**The program's own arithmetic** ([`LeanAmm/Verify.lean`](LeanAmm/Verify.lean)). Every amount the program
-moves and every count it writes comes from one of three functions in the program: `swapStep`,
-`depositStep`, `withdrawStep`. The theorems are about those functions themselves, as lean-svm runs them
+**The program's own arithmetic** ([`LeanAmm/Verify.lean`](LeanAmm/Verify.lean)). The amounts a swap, a
+later deposit and a withdrawal move come from three functions in the program: `swapStep`, `depositStep`,
+`withdrawStep`. The first deposit's shares come from `firstShares`, and a launch takes the amount its creator
+names. The theorems are about those functions themselves, as lean-svm runs them
 (its `SolanaM` monad over its machine state), using lean-svm's proven specification of its 128-bit
 multiply-and-divide. Whenever one succeeds:
 
-- `swapStep_ok`: it pays exactly `Math.swapOut` of its inputs; the reserves it returns, which the swap
-  writes, have a product no lower than before; the reserve paid from is not empty; and it pays at least the
-  minimum asked.
+- `swapStep_ok`: it pays exactly `Math.swapOut` of its inputs; the reserves it returns have a product no
+  lower than before; the reserve paid from is not empty; and it pays at least the minimum asked.
 - `depositStep_ok`: the shares are exactly `Math.sharesFor`, each side's payment exactly `Math.cost`
   (rounded up), never above the maximum given; and the reserves and share count it returns leave what each
   share is worth, in either token, no lower.

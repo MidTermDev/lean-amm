@@ -481,7 +481,7 @@
     <div class="launch">
       <div class="explain">
         <h2>Stake SOL with Lean</h2>
-        <p>Stake SOL and get lSOL, Lean's staked SOL. lSOL rises against SOL as staking rewards come in, stays yours to trade, and turns back into SOL whenever you like. The SOL behind it is delegated to the Lean validator, a Solana validator written in Lean.</p>
+        <p>Stake SOL and get lSOL, Lean's staked SOL. lSOL stays yours to trade and turns back into SOL whenever you like. The SOL behind it is delegated to the Lean validator, a Solana validator written in Lean; it earns staking rewards only in epochs the validator votes in.</p>
         <div class="peg" id="stPeg">
           <b>Every lSOL is backed by staked SOL, on-chain.</b> <span id="stBacking"></span>
           <ol>
@@ -493,7 +493,6 @@
         <div class="stats">
           <div class="stat"><span class="tag">1 lSOL</span><b id="stRate">–</b></div>
           <div class="stat"><span class="tag">total staked</span><b id="stTotal">–</b></div>
-          <div class="stat"><span class="tag">est. yield</span><b id="stApy">–</b></div>
         </div>
         <div class="card panel" style="color:var(--ink)">
           <div class="facts" style="padding:0" id="stFacts"></div>
@@ -603,7 +602,7 @@
         <p>Pick two tokens, then make the first deposit, which sets the price. Anyone can trade against it from then on, with no swap fee.</p>
         <ul>
           <li>Two transactions: the pool is opened, then funded. Both are signed in your wallet.</li>
-          <li>No swap fee: traders pay nothing to the pool or to us. Launch against lSOL, Lean's staked SOL, and the SOL behind every trade earns staking rewards.</li>
+          <li>No swap fee: traders pay nothing to the pool or to us. Launch against lSOL, Lean's staked SOL.</li>
           <li>About 0.009 SOL of rent stays in the pool's accounts.</li>
           <li>1,000 LP units of the first deposit stay locked in the pool, so it can never be emptied to a price of zero.</li>
           <li>Tokens with transfer fees, transfer hooks, permanent delegates or pausing can't be pooled: their balance could drift from the pool's count.</li>
