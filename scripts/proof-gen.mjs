@@ -1,10 +1,12 @@
-// node scripts/proof-gen.mjs NAME MODULE NAMESPACE > Spec/Auto/NAME.lean
+// node scripts/proof-gen.mjs NAME MODULE NAMESPACE [laid_out] > Spec/Auto/NAME.lean
 // The theorem that the build Spec/Built/NAME.lean (scripts/spec-gen.mjs) refines the Lean source NAMESPACE.entrypoint
 // (in MODULE), with its proof left to `refine_auto` (Spec/Auto.lean). What the tactic needs about this build is
 // found here, in its decoded instructions: where lean-svm's account walk was compiled (`SkipLoopAt`, each one
 // checked by the kernel).
 import { readFileSync } from 'fs';
-const [name, mod, ns] = process.argv.slice(2);
+const [name, mod, ns, opt] = process.argv.slice(2);
+// laid_out: the theorem is about the inputs the runtime lays out (`RefinesOn InputLaidOut`, Spec/Layout.lean)
+const laid = opt === 'laid_out';
 const built = readFileSync(`Spec/Built/${name}.lean`, 'utf8');
 const body = built.slice(built.indexOf(`def ${name}Is`), built.indexOf(`theorem ${name}_insns`));
 const is = [...body.matchAll(/^\s+(\..*?)[,\]]?$/gm)].map((m) => m[1]);
@@ -110,8 +112,8 @@ theorem ${name}_div_${c.p} : DivLoopAt Built.${name}Is ${c.p} := by simp [DivLoo
 
 set_option maxHeartbeats 0 in
 set_option maxRecDepth 200000 in
-theorem ${name}_refines : Refines Built.${name} ${ns}.entrypoint := by
+theorem ${name}_refines : ${laid ? 'RefinesOn InputLaidOut' : 'Refines'} Built.${name} ${ns}.entrypoint := by
   refine_auto ${name} ${ns} [${[...loops.map((l) => `${name}_loop_${l.pc}`), ...keys.map((k) => `${name}_key_${k.p}`), ...zeros.map((z) => `${name}_zero_${z.p}`)].join(', ')}]
-    [${joins.join(', ')}]${slows.length ? ` calls [${slows.map((c) => `${name}_slow_${c.q} ${name}_div_${c.p}`).join(', ')}]` : ''}
+    [${joins.join(', ')}]${slows.length ? ` calls [${slows.map((c) => `${name}_slow_${c.q} ${name}_div_${c.p}`).join(', ')}]` : ''}${laid ? ' laid_out' : ''}
 
 end Spec.Auto`);

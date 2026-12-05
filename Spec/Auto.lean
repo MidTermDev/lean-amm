@@ -3,6 +3,9 @@ import Spec.Tactics
 import Spec.AutoMem
 import Spec.KeyEq
 import Spec.ZeroWords
+import Spec.Layout
+import Spec.Far
+import Spec.RefinesOn
 import Kit.Checks
 
 /-!
@@ -166,6 +169,12 @@ theorem lt_of_not_le' {a b : UInt64} (h : ¬ a ≤ b) : b < a := UInt64.not_le.m
 
 theorem pure_eq {α : Type} (a : α) : (Pure.pure a : SolanaM α) = SolanaM.pure a := id rfl
 
+/-- A byte widened is below 256: a test of it against a larger number is settled. -/
+theorem u8_toU64_gt (x : UInt8) (k : UInt64) (h : 255 ≤ k.toNat) : (k < x.toUInt64) = False := by
+  apply propext; constructor
+  · intro e; rw [UInt64.lt_iff_toNat_lt] at e; simp at e; have := x.toNat_lt; omega
+  · intro e; exact e.elim
+
 /-- lean-svm's library as the source runs it: definitions unfolded, and theorems. -/
 def libDefs : Array Name := #[``SolanaM.runEntry, ``SolanaM.pure, ``SolanaM.require, ``SolanaM.fail,
   ``rawLoadU8, ``rawLoadU16, ``rawLoadU32, ``rawLoadU64, ``rawStoreU8, ``rawStoreU16, ``rawStoreU32, ``rawStoreU64,
@@ -181,7 +190,7 @@ def libDefs : Array Name := #[``SolanaM.runEntry, ``SolanaM.pure, ``SolanaM.requ
   ``Input.parseStrict1, ``Input.parseStrict2, ``AccountView.requireNonDup, ``ABI.nonDupMarker, ``Kit.requireSigner,
   ``Kit.requireWritable, ``Kit.requireKey, ``Kit.requireOwner, ``Kit.requireDistinct]
 
-def libThms : Array Name := #[``pure_eq, ``zeroWords_apply, ``pubkeyEq_eq, ``Kit.MD.slow_eq, `Spec.slow_sp, ``solanaBind_apply, ``andThen_ok, ``andThen_err, ``UInt64.not_lt, ``UInt64.not_le,
+def libThms : Array Name := #[``pure_eq, ``zeroWords_apply, ``u8_toU64_gt, ``pubkeyEq_eq, ``Kit.MD.slow_eq, `Spec.slow_sp, ``solanaBind_apply, ``andThen_ok, ``andThen_err, ``UInt64.not_lt, ``UInt64.not_le,
   ``UInt64.add_assoc, ``UInt64.add_comm, ``add_left_comm', ``fold_lits, ``sub_lit, ``UInt64.toNat_add,
   ``nextCursor_eq, ``skipAccounts_eq']
 
@@ -246,13 +255,54 @@ def normCursors (g : MVarId) : MetaM MVarId := g.withContext do
   let (r, _) ← simpGoal g ctx (simprocs := #[← Simp.getSimprocs]) (fvarIdsToSimp := cs)
   return (r.map (·.2)).getD g
 
+/-- `Far …` from the layout facts: as naturals, by `omega`. -/
+macro "far_tac" : tactic => `(tactic| (unfold Far; simp only [UInt64.toNat_add, UInt64.reduceToNat, Nat.reducePow,
+  Nat.reduceMod, Nat.add_mod_mod, Nat.mod_add_mod] at *; omega))
+
+set_option hygiene false in
+/-- Under `InputLaidOut` (`RefinesOn`): where the build's account walk ended (`hs : skipV s c m = w`, `c` the cursor
+after the first account), the instruction data lies past the first account's data (`ix_above`); then every read past
+a write that the numbers keep apart sees the memory before it. -/
+def layoutFacts : TacticM Unit := withMainContext do
+  let lctx ← getLCtx
+  let ds ← lctx.getFVarIds.toList.filterMapM fun f => do
+    let d := lctx.get! f
+    if d.isImplementationDetail then return none
+    return some (d, ← instantiateMVars d.type)
+  let some (hP, _) := ds.find? (·.2.isAppOf ``InputLaidOut) | return
+  for (d, ty) in ds do
+    let some (_, l, w) := ty.eq? | continue
+    unless l.isAppOfArity ``skipV 3 && w.isFVar do continue
+    let c := l.getArg! 1
+    let some (hj, _) := ds.find? (fun (_, t) => match t.eq? with
+      | some (_, el, er) => er == c && el.isAppOfArity ``ite 5
+      | none => false) | continue
+    let s ← Term.exprToSyntax (l.getArg! 0)
+    let cS ← Term.exprToSyntax c
+    let hjS := mkIdent hj.userName; let hPS := mkIdent hP.userName; let dS := mkIdent d.userName
+    let st ← saveState
+    try
+      runT `(tactic| have hc0 : skipV $s 0x400000008 1 = $cS := by
+        rw [← $hjS:ident]; show nextAcc _ _ = _; unfold nextAcc; simp [UInt64.add_comm])
+      runT `(tactic| have hix := ix_above $hPS:ident hc0 $dS:ident
+        (by have := UInt64.toNat_lt (($s).readU64 0x400000000)
+            simp only [UInt64.toNat_add, UInt64.reduceToNat, ← UInt64.toNat_inj] at *; omega) (by decide))
+      runT `(tactic| (simp only [InRegion, *] at hix; obtain ⟨hix1, hix2, hix3⟩ := hix; clear hc0))
+      runT `(tactic| try simp (disch := far_tac) only [r8_w8_far, r8_w16_far, r8_w32_far, r8_w64_far, r16_w8_far, r16_w16_far, r16_w32_far, r16_w64_far,
+        r32_w8_far, r32_w16_far, r32_w32_far, r32_w64_far, r64_w8_far, r64_w16_far, r64_w32_far, r64_w64_far] at *)
+      return
+    catch _ => st.restore
+
 set_option hygiene false in
 /-- At an exit: the source run on the same memory, evaluated in order along the path the build took; where the
 build's facts do not settle a test of the source (it compares in another order), both ways are taken. -/
 def srcLeafWith (ns : Ident) (evalOnly subst : Bool) : TacticM Unit := do
+  let laid ← withMainContext do
+    return (← getLCtx).any fun d => d.userName == `hix1
   -- the cursors kept as variables while stepping (`hj : (if …) = c`): first left so, the source's own cursor
   -- rewritten to `c` as it is computed (else every account's cursor holds the ones before it, twice over);
   -- failing that, put back
+  layoutFacts
   if subst then runT `(tactic| try subst_vars)
   -- (an exit code `hc : 17179869184 = r0` put in, never used as a rewrite of that numeral)
   else replaceMainGoal [← normCursors (← substLits (← getMainGoal))]
@@ -266,6 +316,9 @@ def srcLeafWith (ns : Ident) (evalOnly subst : Bool) : TacticM Unit := do
     | fuel + 1, g => do
       let some g ← (try evalSrc ns.getId g catch _ => pure (some g)) | return []
       setGoals [g]
+      if laid then runT `(tactic| try simp (disch := far_tac) only [r8_w8_far, r8_w16_far, r8_w32_far, r8_w64_far, r16_w8_far, r16_w16_far, r16_w32_far, r16_w64_far,
+        r32_w8_far, r32_w16_far, r32_w32_far, r32_w64_far, r64_w8_far, r64_w16_far, r64_w32_far, r64_w64_far] at ⊢)
+      let [g] ← getUnsolvedGoals | return ← getUnsolvedGoals
       let some c ← headIte | return [g]
       let (g1, g2) ← g.byCases c `hc
       return (← go fuel g1.mvarId) ++ (← go fuel g2.mvarId)
@@ -433,7 +486,7 @@ set_option hygiene false in
 /-- One instruction of the build, at `h`. -/
 def stepTac : TacticM Unit := do
   runT `(tactic| (rw [halts_iff] at h; simp [step, load, store,
-    Src.get, alu64, mov32_ones, jumpTaken, syscall, sysSha256, sysGetClock] at h))
+    Src.get, alu64, mov32_ones, jumpTaken, syscall, sysSha256, sysGetClock, sysMemcmp] at h))
   -- a path that would fault (a division by zero): what avoids it
   let ty ← withMainContext do
     let some d := (← getLCtx).findFromUserName? `h | return none
@@ -580,15 +633,18 @@ elab_rules : tactic
     symGoals loops cs (bs.zip js |>.map fun (b, j) => (b.getNat, j.getNat)) (u.map (·.getNat))
 
 /-- `Refines Built.b src`, by `auto_sym` from the build's entry, then `src_leaf` at each exit. -/
-syntax "refine_auto " ident ident "[" term,* "]" "[" (num " => " num),* "]" (" calls " "[" (term:max term:max),* "]")? :
-  tactic
+syntax "refine_auto " ident ident "[" term,* "]" "[" (num " => " num),* "]" (" calls " "[" (term:max term:max),* "]")?
+  (" laid_out")? : tactic
 set_option hygiene false in
 macro_rules
-  | `(tactic| refine_auto $b $ns [$ls,*] [$[$bs => $js],*] $[calls [$[$ss $ds],*]]?) => do
+  | `(tactic| refine_auto $b $ns [$ls,*] [$[$bs => $js],*] $[calls [$[$ss $ds],*]]? $[laid_out%$lo]?) => do
     let entry := mkIdent (`Spec.Built ++ (b.getId.appendAfter "_entry"))
     let insns := mkIdent (`Spec.Built ++ (b.getId.appendAfter "_insns"))
     let ss := ss.getD #[]; let ds := ds.getD #[]
-    `(tactic| (apply refines_of_halts; intro env env' r0 hl h; have hsp := hl.2; clear hl
+    -- `Refines`, or with ` laid_out`, `RefinesOn InputLaidOut`
+    let start ← if lo.isSome then `(tactic| (apply refinesOn_of_halts; intro env env' r0 hl hP h))
+      else `(tactic| (apply refines_of_halts; intro env env' r0 hl h))
+    `(tactic| ($start:tactic; have hsp := hl.2; clear hl
                simp only [start, $entry:ident, start_R] at h; rw [$insns:ident] at h
                auto_sym [$ls,*] [$[$bs => $js],*] calls [$[$ss $ds],*]
                all_goals (obtain ⟨rfl, rfl⟩ := h; src_leaf $ns)))
