@@ -73,7 +73,9 @@ const join = (b) => {
   return j;
 };
 const joins = [];
-is.forEach((x, b) => { if (x.startsWith('.jmp') && !heads.has(b) && join(b) !== null) joins.push(`${b} => ${join(b)}`); });
+// (not those inside a key comparison: key_eq crosses it whole)
+const inKey = (b) => keys.some((k) => b > k.p && b < k.p + 23);
+is.forEach((x, b) => { if (x.startsWith('.jmp') && !heads.has(b) && !inKey(b) && join(b) !== null) joins.push(`${b} => ${join(b)}`); });
 console.log(`import Spec.Auto
 import Spec.Built.${name}
 import ${mod}

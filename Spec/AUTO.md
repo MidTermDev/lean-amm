@@ -16,6 +16,8 @@ every byte of the input region as the build did. Standard axioms only (propext, 
 * lean-svm's account walk (`skipAccounts`, 13 instructions, any registers): a `SkipLoopAt` fact per loop.
 * lean-svm's multiply-and-divide callee and its 64-step division loop (`SlowAt`, `DivLoopAt`, patterns read from
   Spec/MulDiv.lean).
+* lean-svm's inline 32-byte key comparison (`pubkeyEq`: four word compares leaving early to one end with a flag,
+  any registers): a `KeyEqAt` fact (Spec/KeyEq.lean).
 * Every branch whose two paths meet again (a diamond, diamonds inside allowed): branch ↦ meeting point.
 
 Each fact is checked by the kernel (`simp [SkipLoopAt]` over the per-instruction lemmas); the generator is not
@@ -25,6 +27,8 @@ trusted.
 
 1. Steps the build symbolically from its entry (`halts_iff`), the registers kept as eleven values (`R`).
 2. At an account walk: `skip_loop_set` (the cursor becomes a variable `w` with `skipV … = w`).
+   At a key comparison: `key_eq` (the flag becomes `if keyEqB … then 1 else 0`, `keyEqB` the source's
+   `pubkeyEq` result by `pubkeyEq_eq`).
    At a call into mulDiv128Slow: `slow_call`, a case split on Kit's copy of the source's result.
    At a branch that meets again: `halts_join` (one run past it; a cursor `if dup then … else …` becomes a
    variable). Any other branch: split on the jump's condition.
@@ -38,20 +42,16 @@ trusted.
 | program | result | check time |
 |---|---|---|
 | lean-svm Noop | proven automatically | 1 s |
-| lean-svm Counter | proven automatically | ~200 s |
-| lean-svm HashCheck (sha256, clock syscalls, stack buffers) | proven automatically | ~30 s |
+| lean-svm Counter | proven automatically | 20 s |
+| lean-svm HashCheck (sha256, clock syscalls, stack buffers) | proven automatically | 3.5 s |
 | RefProgs.CallTest (internal call, scratch at different stack addresses) | proven automatically | 1 s |
 | RefProgs.MulDivTest (mulDiv128Slow call, 64-step division loop) | proven automatically | 2 s |
-| lean-svm Vault | not yet: times out (below) | |
+| lean-svm Vault (three key comparisons, lamport transfer, log) | proven automatically | 23 min |
+| templates/program (`lsk new`: Kit's checks, `parseStrict2`) | proven automatically (`lsk prove`) | 13 s |
 | CompilerRegression, Lending, DutchAuction, BondingCurve | not handled (below) | |
 
 ## Not handled
 
-* **Vault**: three `pubkeyEq` checks compiled as early-exit chains whose paths meet again with the result in a
-  register that holds a leftover value on one path. Joined, that register is an `if` the source's word-by-word
-  tests cannot be read against cheaply; split instead, the paths multiply (~240 exits). Each exit is checked
-  (most in 6–50 s) but the whole exceeds 45 minutes. Needs a summary for the compiled `pubkeyEq` (like
-  `skip_loop_set`), turning the joined register into `if (pubkeyEq …) then 1 else 0`.
 * **CompilerRegression**: the build loads instruction data after it has stored into the first account's data,
   which is the source's order only if the two do not overlap. That holds for every input the runtime lays out,
   but `Refines` quantifies over every memory: the statement needs a layout hypothesis (`RefinesOn`), which the

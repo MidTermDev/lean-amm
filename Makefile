@@ -69,7 +69,7 @@ proven:
 		$${p##*:} > Spec/Built/$${p##*:}.lean; done
 	$(LAKE) build Spec
 
-AUTO = Examples.Noop:noop Examples.Counter:counter Examples.HashCheck:hashcheck \
+AUTO = Examples.Noop:noop Examples.Counter:counter Examples.HashCheck:hashcheck Examples.Vault:vault \
 	RefProgs.CallTest:calltest RefProgs.MulDivTest:muldivtest
 autoproof:
 	$(LAKE) build Examples RefProgs
