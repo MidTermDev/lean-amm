@@ -30,8 +30,26 @@ const at = (pat, env) => pat.every(([i, x]) => { const k = +norm(i, env); return
 const slows = [];
 for (let p = 0; p < is.length; p++) if (at(pattern('DivLoopAt'), { p }))
   for (let q = 0; q < is.length; q++) if (at(pattern('SlowAt'), { p, q })) slows.push({ q, p });
+// lean-svm's inline 32-byte key comparison (Spec/KeyEq.lean's KeyEqAt): p ↦ registers and offsets.
+const keys = [];
+const hx = (n) => '0x' + n.toString(16);
+for (let p = 0; p + 22 < is.length; p++) {
+  const l0 = is[p].match(/^\.load 8 (\d+) (\d+) (0x[0-9a-f]+)$/), l1 = is[p + 1].match(/^\.load 8 (\d+) (\d+) (0x[0-9a-f]+)$/);
+  const m2 = is[p + 2].match(/^\.alu true 0xb0 (\d+) \(\.imm 0x1\)$/), l17 = is[p + 17].match(/^\.load 8 (\d+) /),
+    m21 = is[p + 21].match(/^\.alu true 0xb0 (\d+) \(\.reg 0\)$/);
+  if (!l0 || !l1 || !m2 || !l17 || !m21) continue;
+  const [A, PA, o] = [l0[1], l0[2], BigInt(l0[3])], [B, PB, q] = [l1[1], l1[2], BigInt(l1[3])], F = m2[1], L = l17[1], Mr = m21[1];
+  const J = p + 23, M = (1n << 64n) - 1n, ld = (r, b, k) => `.load 8 ${r} ${b} ${hx((k) & M)}`;
+  const want = [ld(A, PA, o), ld(B, PB, q), `.alu true 0xb0 ${F} (.imm 0x1)`, `.jmp true 0x10 ${A} (.reg ${B}) ${p + 5}`,
+    `.alu true 0xb0 ${F} (.imm 0x0)`, `.jmp true 0x50 ${A} (.reg ${B}) ${J}`,
+    ld(A, PA, o + 8n), ld(B, PB, q + 8n), `.jmp true 0x10 ${A} (.reg ${B}) ${p + 11}`, `.alu true 0xb0 ${F} (.imm 0x0)`, `.ja ${J}`,
+    ld(A, PA, o + 16n), ld(B, PB, q + 16n), `.jmp true 0x10 ${A} (.reg ${B}) ${p + 16}`, `.alu true 0xb0 ${F} (.imm 0x0)`, `.ja ${J}`,
+    ld(A, PA, o + 24n), ld(L, PB, q + 24n), `.alu true 0xb0 0 (.imm 0x1)`, `.jmp true 0x10 ${A} (.reg ${L}) ${p + 21}`,
+    `.alu true 0xb0 0 (.imm 0x0)`, `.alu true 0xb0 ${Mr} (.reg 0)`, `.alu true 0xb0 ${F} (.reg ${Mr})`];
+  if (want.every((w, i) => is[p + i] === w)) keys.push({ p, args: `${A} ${B} ${F} ${L} ${Mr} ${PA} ${PB} ${hx(o)} ${hx(q)}`, regs: `${A} ${B} ${F} ${L} ${Mr} ${PA} ${PB}` });
+}
 // Branches whose two paths meet again (a diamond, perhaps with diamonds inside): branch ↦ meeting point.
-const heads = new Set([...loops.map((l) => l.pc), ...slows.flatMap((c) => [c.q, c.p])]), memo = new Map();
+const heads = new Set([...loops.map((l) => l.pc), ...slows.flatMap((c) => [c.q, c.p]), ...keys.map((k) => k.p)]), memo = new Map();
 const walk = (p) => {
   const seq = [];
   while (seq.length < 400 && p < is.length && !seq.includes(p)) {
@@ -65,14 +83,16 @@ import ${mod}
 namespace Spec.Auto
 open LeanSVM
 ${loops.map((l) => `
-theorem ${name}_loop_${l.pc} : SkipLoopAt Built.${name}Is ${l.pc} ${l.exit} ${l.N} ${l.T} ${l.C} := by simp [SkipLoopAt]`).join('')}${slows.map((c) => `
+theorem ${name}_loop_${l.pc} : SkipLoopAt Built.${name}Is ${l.pc} ${l.exit} ${l.N} ${l.T} ${l.C} := by simp [SkipLoopAt]`).join('')}${keys.map((k) => `
+theorem ${name}_key_${k.p} : KeyEqAt Built.${name}Is ${k.p} ${k.args} := by simp [KeyEqAt]
+theorem ${name}_keyr_${k.p} : KeyRegs ${k.regs} := by decide`).join('')}${slows.map((c) => `
 theorem ${name}_slow_${c.q} : SlowAt Built.${name}Is ${c.q} ${c.p} := by simp [SlowAt]
 theorem ${name}_div_${c.p} : DivLoopAt Built.${name}Is ${c.p} := by simp [DivLoopAt]`).join('')}
 
 set_option maxHeartbeats 0 in
 set_option maxRecDepth 200000 in
 theorem ${name}_refines : Refines Built.${name} ${ns}.entrypoint := by
-  refine_auto ${name} ${ns} [${loops.map((l) => `${name}_loop_${l.pc}`).join(', ')}]
+  refine_auto ${name} ${ns} [${[...loops.map((l) => `${name}_loop_${l.pc}`), ...keys.map((k) => `${name}_key_${k.p}`)].join(', ')}]
     [${joins.join(', ')}]${slows.length ? ` calls [${slows.map((c) => `${name}_slow_${c.q} ${name}_div_${c.p}`).join(', ')}]` : ''}
 
 end Spec.Auto`);

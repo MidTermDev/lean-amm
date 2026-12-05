@@ -1,6 +1,7 @@
 import Spec.MulDiv
 import Spec.Tactics
 import Spec.AutoMem
+import Spec.KeyEq
 
 /-!
 # Refinement proofs written by a tactic
@@ -17,10 +18,6 @@ set_option linter.unusedSimpArgs false
 
 namespace Spec
 open LeanSVM Lean Meta Elab Tactic
-
-theorem halts_congr_reg {is : Array Insn} {r r' : Nat → UInt64} {pc : Nat} {f : List Frame} {e : SvmState} {o : Out}
-    (hr : ∀ i, r i = r' i) (h : Halts is ⟨r, pc, f, e⟩ o) : Halts is ⟨r', pc, f, e⟩ o := by
-  rw [← funext hr]; exact h
 
 /-- lean-svm's account walk as one step: the loop at `pc` leaves to `exit` with N zero, the cursor C where
 `skipAccounts` ends and the scratch T anything. -/
@@ -111,7 +108,7 @@ theorem pure_eq {α : Type} (a : α) : (Pure.pure a : SolanaM α) = SolanaM.pure
 def libDefs : Array Name := #[``SolanaM.runEntry, ``SolanaM.pure, ``SolanaM.require, ``SolanaM.fail,
   ``rawLoadU8, ``rawLoadU16, ``rawLoadU32, ``rawLoadU64, ``rawStoreU8, ``rawStoreU16, ``rawStoreU32, ``rawStoreU64,
   ``loadU8, ``loadU16, ``loadU32, ``loadU64, ``storeU8, ``storeU16, ``storeU32, ``storeU64, ``stackAlloc,
-  ``rawStackAlloc, ``checkedAdd64, ``checkedSub64, ``pubkeyEq, ``LeanSVM.log, ``sysLog, ``sha256, ``sysSha256,
+  ``rawStackAlloc, ``checkedAdd64, ``checkedSub64, ``LeanSVM.log, ``sysLog, ``sha256, ``sysSha256,
   ``getClock, ``sysGetClock, ``memset, ``sysMemset, ``sysMemset.loop, ``memcpy, ``sysMemcpy, ``sysMemcpy.loop,
   ``sysMemcmp, ``inputStart, ``nextAcc, ``Input.parse1, ``Input.parse2, ``Input.parse3, ``Input.parse4,
   ``Input.parseIxOnly, ``Input.numAccounts, ``Input.firstAccount, ``AccountView.isWritable, ``AccountView.isSigner,
@@ -120,7 +117,7 @@ def libDefs : Array Name := #[``SolanaM.runEntry, ``SolanaM.pure, ``SolanaM.requ
   ``AccountView.writeDataU64, ``ABI.accIsWritableOffset, ``ABI.accIsSignerOffset, ``ABI.accOwnerOffset,
   ``ABI.accKeyOffset, ``ABI.accDataLenOffset, ``ABI.accDataOffset, ``ABI.accLamportsOffset, ``Err.notEnoughAccountKeys, ``store, ``Kit.MD.mulDiv64]
 
-def libThms : Array Name := #[``pure_eq, ``Kit.MD.slow_eq, `Spec.slow_sp, ``solanaBind_apply, ``andThen_ok, ``andThen_err, ``UInt64.not_lt, ``UInt64.not_le,
+def libThms : Array Name := #[``pure_eq, ``pubkeyEq_eq, ``Kit.MD.slow_eq, `Spec.slow_sp, ``solanaBind_apply, ``andThen_ok, ``andThen_err, ``UInt64.not_lt, ``UInt64.not_le,
   ``UInt64.add_assoc, ``UInt64.add_comm, ``add_left_comm', ``fold_lits, ``sub_lit, ``UInt64.toNat_add,
   ``nextCursor_eq, ``skipAccounts_eq']
 
@@ -388,7 +385,7 @@ def genIte : TacticM Unit := withMainContext do
 set_option hygiene false in
 /-- Step every goal's run until it exits (or reaches `stop`): account walks by their `SkipLoopAt` facts,
 branches that meet again (`joins`: branch ↦ meeting point) by `halts_join`, other branches split. -/
-partial def symGoals (loops : Array (Nat × Term)) (calls : Array (Nat × Term × Term)) (joins : Array (Nat × Nat)) (stop : Option Nat) : TacticM Unit := do
+partial def symGoals (loops : Array (Nat × Term × Bool)) (calls : Array (Nat × Term × Term)) (joins : Array (Nat × Nat)) (stop : Option Nat) : TacticM Unit := do
   let mut acc := #[]
   for g in ← getUnsolvedGoals do
     setGoals [g]
@@ -415,7 +412,15 @@ where
         runT `(tactic| all_goals try obtain rfl := slow_err hm)
         runT `(tactic| all_goals try simp only at h)
         symGoals loops calls joins stop
-      else if let some (_, l) := loops.find? (·.1 == pc) then
+      else if let some (_, l, true) := loops.find? (·.1 == pc) then
+        -- lean-svm's key comparison: its flag, `keyEqB`, in one step
+        runT `(tactic| have h' := key_eq $l (by decide) h)
+        runT `(tactic| clear h)
+        runT `(tactic| obtain ⟨_, _, _, _, _, h⟩ := h')
+        runT `(tactic| simp only [Nat.reduceAdd, UInt64.add_zero, R_0, R_1, R_2, R_3, R_4, R_5, R_6, R_7, R_8, R_9, R_10,
+          set_R_0, set_R_1, set_R_2, set_R_3, set_R_4, set_R_5, set_R_6, set_R_7, set_R_8, set_R_9, set_R_10] at h)
+        symOne
+      else if let some (_, l, _) := loops.find? (·.1 == pc) then
         runT `(tactic| have h' := skip_loop_set $l (by decide) (by decide) (by decide) _ _ _ h)
         runT `(tactic| clear h)
         runT `(tactic| obtain ⟨_, _, hs, h⟩ := h')
@@ -448,7 +453,6 @@ where
     setGoals (← rest.filterM fun g => not <$> g.isAssigned).toList
     runT `(tactic| (clear h; have h := h'; clear h'))
     runT `(tactic| try simp only [Rite_R, ite_self] at h)
-    -- a flag (`pubkeyEq`'s result) is better split on: its paths' facts settle the source's tests
     genIte
 
 
@@ -462,8 +466,8 @@ elab_rules : tactic
       return (q, (⟨sl⟩ : Term), (⟨dl⟩ : Term))
     let loops ← ls.getElems.mapM fun l => do
       let ty ← instantiateMVars (← inferType (← Term.elabTerm l none))
-      let some pc := (ty.getArg! 1).nat? | throwError "not a SkipLoopAt fact: {l}"
-      return (pc, (⟨l⟩ : Term))
+      let some pc := (ty.getArg! 1).nat? | throwError "not a SkipLoopAt or KeyEqAt fact: {l}"
+      return (pc, (⟨l⟩ : Term), ty.isAppOf ``KeyEqAt)
     symGoals loops cs (bs.zip js |>.map fun (b, j) => (b.getNat, j.getNat)) (u.map (·.getNat))
 
 /-- `Refines Built.b src`, by `auto_sym` from the build's entry, then `src_leaf` at each exit. -/
