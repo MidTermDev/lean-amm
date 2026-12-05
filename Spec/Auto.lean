@@ -133,6 +133,14 @@ def addUnfold (thms : SimpTheorems) (n : Name) : MetaM SimpTheorems := do
   let pf := mkApp2 (mkConst ``id [.zero]) ci.type (mkConst e (ci.levelParams.map mkLevelParam))
   thms.add (.other n) ci.levelParams.toArray pf
 
+/-- A generalized register that turned out a numeral on this path (`hj : 1 = c`): `c` replaced by it. -/
+partial def substLits (g : MVarId) : MetaM MVarId := g.withContext do
+  for d in ← getLCtx do
+    if let some (_, l, r) := d.type.eq? then
+      if r.isFVar && l.isAppOfArity ``OfNat.ofNat 3 then
+        if let some g' ← (try some <$> subst g d.fvarId catch _ => pure none) then return ← substLits g'
+  return g
+
 /-- The source run along the goal's path, with the build's facts (the hypotheses). -/
 def evalSrc (ns : Name) (g : MVarId) : MetaM (Option MVarId) := g.withContext do
   let mut thms ← getSimpTheorems
@@ -155,20 +163,38 @@ def evalSrc (ns : Name) (g : MVarId) : MetaM (Option MVarId) := g.withContext do
   let (r, _) ← simpGoal g ctx (simprocs := #[← Simp.getSimprocs])
   return r.map (·.2)
 
-/-- A generalized register that turned out a numeral on this path (`hj : 1 = c`): `c` replaced by it. -/
-partial def substLits (g : MVarId) : MetaM MVarId := g.withContext do
+/-- A cursor kept as a variable: `hj : (if s.readU8 … = 255 then … else …) = c`. -/
+def isCursorFact (ty : Expr) : Bool :=
+  match ty.eq? with
+  | some (_, l, r) => r.isFVar && l.isAppOfArity ``ite 5
+  | none => false
+
+/-- The cursor facts rewritten by the other facts (as the source's own cursors will be, so that they still match
+when the source computes them). -/
+def normCursors (g : MVarId) : MetaM MVarId := g.withContext do
+  let mut thms ← getSimpTheorems
+  for n in #[``UInt64.add_assoc, ``UInt64.add_comm, ``add_left_comm', ``fold_lits] do thms ← thms.addConst n
+  let mut cs := #[]
   for d in ← getLCtx do
-    if let some (_, l, r) := d.type.eq? then
-      if r.isFVar && l.isAppOfArity ``OfNat.ofNat 3 then
-        if let some g' ← (try some <$> subst g d.fvarId catch _ => pure none) then return ← substLits g'
-  return g
+    if d.isImplementationDetail || !(← isProp d.type) then continue
+    if isCursorFact (← instantiateMVars d.type) then cs := cs.push d.fvarId
+    else thms ← thms.add (.fvar d.fvarId) #[] d.toExpr
+  if cs.isEmpty then return g
+  let ctx ← Simp.mkContext (config := { implicitDefEqProofs := false }) (simpTheorems := #[thms])
+    (congrTheorems := ← getSimpCongrTheorems)
+  let (r, _) ← simpGoal g ctx (simprocs := #[← Simp.getSimprocs]) (fvarIdsToSimp := cs)
+  return (r.map (·.2)).getD g
 
 set_option hygiene false in
 /-- At an exit: the source run on the same memory, evaluated in order along the path the build took; where the
 build's facts do not settle a test of the source (it compares in another order), both ways are taken. -/
-def srcLeaf (ns : Ident) (evalOnly : Bool) : TacticM Unit := do
-  -- the cursors kept as variables while stepping, put back: the source computes them the same way
-  runT `(tactic| try subst_vars)
+def srcLeafWith (ns : Ident) (evalOnly subst : Bool) : TacticM Unit := do
+  -- the cursors kept as variables while stepping (`hj : (if …) = c`): first left so, the source's own cursor
+  -- rewritten to `c` as it is computed (else every account's cursor holds the ones before it, twice over);
+  -- failing that, put back
+  if subst then runT `(tactic| try subst_vars)
+  -- (an exit code `hc : 17179869184 = r0` put in, never used as a rewrite of that numeral)
+  else replaceMainGoal [← normCursors (← substLits (← getMainGoal))]
   -- sums in one order on both sides (the build's facts first, then the source evaluated with them)
   runT `(tactic| try simp (config := { decide := true }) only [UInt64.add_assoc, UInt64.add_comm, add_left_comm',
     fold_lits, sub_lit, UInt64.toNat_add, ite_eq_left_iff, ite_eq_right_iff, imp_false, nextAcc, Nat.reducePow, Nat.reduceMod, Nat.reduceSub, Nat.reduceAdd, UInt64.reduceOfNat, UInt64.reduceAdd,
@@ -204,6 +230,14 @@ def srcLeaf (ns : Ident) (evalOnly : Bool) : TacticM Unit := do
       UInt64.toNat_ofNat, ← UInt64.toNat_inj] at *; omega))
     left := left ++ (← getUnsolvedGoals)
   setGoals left.toList
+
+/-- At an exit: the source run and compared, the cursors kept as variables; failing that, put back. -/
+def srcLeaf (ns : Ident) (evalOnly : Bool) : TacticM Unit := do
+  let s ← saveState
+  try
+    srcLeafWith ns evalOnly false
+    unless evalOnly || (← getUnsolvedGoals).isEmpty do throwError "left"
+  catch _ => s.restore; srcLeafWith ns evalOnly true
 
 elab "src_leaf " ns:ident : tactic => srcLeaf ns false
 /-- The source evaluated only (for looking at what a leaf leaves). -/
