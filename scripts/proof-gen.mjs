@@ -17,7 +17,12 @@ for (let pc = 0; pc + 12 < is.length; pc++) {
     `.alu true 0xb0 ${T} (.reg ${C})`, `.alu true 0x0 ${T} (.imm 0x8)`, `.ja ${pc + 10}`, `.load 8 ${T} ${C} 0x50`,
     `.alu true 0x0 ${T} (.imm 0x2867)`, `.alu true 0x50 ${T} (.imm 0xfffffffffffffff8)`, `.alu true 0x0 ${T} (.reg ${C})`,
     `.alu true 0x0 ${N} (.imm 0xffffffffffffffff)`, `.alu true 0xb0 ${C} (.reg ${T})`, `.ja ${pc}`];
-  if (want.every((w, i) => is[pc + i] === w) && new Set([N, T, C]).size === 3) loops.push({ pc, exit, N, T, C });
+  // (its other shape: the stride added to the cursor, then copied)
+  const want2 = [...want.slice(0, 5), `.ja ${pc + 11}`, ...want.slice(6, 9), `.alu true 0x0 ${C} (.reg ${T})`,
+    `.alu true 0xb0 ${T} (.reg ${C})`, `.alu true 0x0 ${N} (.imm 0xffffffffffffffff)`, `.alu true 0xb0 ${C} (.reg ${T})`, `.ja ${pc}`];
+  if (new Set([N, T, C]).size !== 3) continue;
+  if (want.every((w, i) => is[pc + i] === w)) loops.push({ pc, exit, N, T, C, k: 'SkipLoopAt' });
+  else if (want2.every((w, i) => is[pc + i] === w)) loops.push({ pc, exit, N, T, C, k: 'SkipLoop2At' });
 }
 // lean-svm's multiply-and-divide callee (Spec/MulDiv.lean's SlowAt and DivLoopAt, read from there): q ↦ p.
 const norm = (x, env) => x.replace(/\((\w) \+ (\d+)\)/g, (_, v, k) => env[v] + +k).replace(/\b([pq])\b/g, (_, v) => env[v])
@@ -48,8 +53,19 @@ for (let p = 0; p + 22 < is.length; p++) {
     `.alu true 0xb0 0 (.imm 0x0)`, `.alu true 0xb0 ${Mr} (.reg 0)`, `.alu true 0xb0 ${F} (.reg ${Mr})`];
   if (want.every((w, i) => is[p + i] === w)) keys.push({ p, args: `${A} ${B} ${F} ${L} ${Mr} ${PA} ${PB} ${hx(o)} ${hx(q)}`, regs: `${A} ${B} ${F} ${L} ${Mr} ${PA} ${PB}` });
 }
+// lean-svm's zeroWords loop (Spec/ZeroWords.lean's ZeroLoopAt): p ↦ registers.
+const zeros = [];
+for (let p = 0; p + 6 < is.length; p++) {
+  const m = is[p].match(/^\.jmp true 0x10 (\d+) \(\.imm 0x0\) (\d+)$/), t = is[p + 1].match(/^\.alu true 0xb0 (\d+) \(\.reg (\d+)\)$/),
+    o = is[p + 2].match(/^\.alu true 0x0 (\d+) \(\.reg (\d+)\)$/);
+  if (!m || !t || !o || +m[2] !== p + 7) continue;
+  const [N, T, B, O] = [m[1], t[1], t[2], o[2]];
+  const want = [`.jmp true 0x10 ${N} (.imm 0x0) ${p + 7}`, `.alu true 0xb0 ${T} (.reg ${B})`, `.alu true 0x0 ${T} (.reg ${O})`,
+    `.store 8 ${T} (.imm 0x0) 0x0`, `.alu true 0x0 ${O} (.imm 0x8)`, `.alu true 0x0 ${N} (.imm 0xffffffffffffffff)`, `.ja ${p}`];
+  if (want.every((w, i) => is[p + i] === w) && new Set([N, T, B, O]).size === 4) zeros.push({ p, args: `${B} ${O} ${N} ${T}` });
+}
 // Branches whose two paths meet again (a diamond, perhaps with diamonds inside): branch ↦ meeting point.
-const heads = new Set([...loops.map((l) => l.pc), ...slows.flatMap((c) => [c.q, c.p]), ...keys.map((k) => k.p)]), memo = new Map();
+const heads = new Set([...loops.map((l) => l.pc), ...zeros.map((z) => z.p), ...slows.flatMap((c) => [c.q, c.p]), ...keys.map((k) => k.p)]), memo = new Map();
 const walk = (p) => {
   const seq = [];
   while (seq.length < 400 && p < is.length && !seq.includes(p)) {
@@ -85,16 +101,17 @@ import ${mod}
 namespace Spec.Auto
 open LeanSVM
 ${loops.map((l) => `
-theorem ${name}_loop_${l.pc} : SkipLoopAt Built.${name}Is ${l.pc} ${l.exit} ${l.N} ${l.T} ${l.C} := by simp [SkipLoopAt]`).join('')}${keys.map((k) => `
+theorem ${name}_loop_${l.pc} : ${l.k} Built.${name}Is ${l.pc} ${l.exit} ${l.N} ${l.T} ${l.C} := by simp [${l.k}]`).join('')}${keys.map((k) => `
 theorem ${name}_key_${k.p} : KeyEqAt Built.${name}Is ${k.p} ${k.args} := by simp [KeyEqAt]
-theorem ${name}_keyr_${k.p} : KeyRegs ${k.regs} := by decide`).join('')}${slows.map((c) => `
+theorem ${name}_keyr_${k.p} : KeyRegs ${k.regs} := by decide`).join('')}${zeros.map((z) => `
+theorem ${name}_zero_${z.p} : ZeroLoopAt Built.${name}Is ${z.p} ${z.args} := by simp [ZeroLoopAt]`).join('')}${slows.map((c) => `
 theorem ${name}_slow_${c.q} : SlowAt Built.${name}Is ${c.q} ${c.p} := by simp [SlowAt]
 theorem ${name}_div_${c.p} : DivLoopAt Built.${name}Is ${c.p} := by simp [DivLoopAt]`).join('')}
 
 set_option maxHeartbeats 0 in
 set_option maxRecDepth 200000 in
 theorem ${name}_refines : Refines Built.${name} ${ns}.entrypoint := by
-  refine_auto ${name} ${ns} [${[...loops.map((l) => `${name}_loop_${l.pc}`), ...keys.map((k) => `${name}_key_${k.p}`)].join(', ')}]
+  refine_auto ${name} ${ns} [${[...loops.map((l) => `${name}_loop_${l.pc}`), ...keys.map((k) => `${name}_key_${k.p}`), ...zeros.map((z) => `${name}_zero_${z.p}`)].join(', ')}]
     [${joins.join(', ')}]${slows.length ? ` calls [${slows.map((c) => `${name}_slow_${c.q} ${name}_div_${c.p}`).join(', ')}]` : ''}
 
 end Spec.Auto`);

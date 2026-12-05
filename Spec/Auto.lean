@@ -2,6 +2,7 @@ import Spec.MulDiv
 import Spec.Tactics
 import Spec.AutoMem
 import Spec.KeyEq
+import Spec.ZeroWords
 import Kit.Checks
 
 /-!
@@ -63,6 +64,66 @@ theorem skip_loop_set {is : Array Insn} {pc exit N T C : Nat} (hl : SkipLoopAt i
       refine ⟨t, halts_congr_reg (fun i => ?_) hh⟩
       by_cases a : i = C <;> by_cases b : i = T <;> by_cases c : i = N <;> simp_all [set, skipV, nextAcc]
 
+/-- lean-svm's account walk in its other shape (14 instructions: the stride added to the cursor, then copied). -/
+def SkipLoop2At (is : Array Insn) (pc exit N T C : Nat) : Prop :=
+  is.getD pc .bad = .jmp true 0x10 N (.imm 0) exit ∧
+  is.getD (pc + 1) .bad = .load 1 T C 0 ∧
+  is.getD (pc + 2) .bad = .jmp true 0x10 T (.imm 0xff) (pc + 6) ∧
+  is.getD (pc + 3) .bad = .alu true 0xb0 T (.reg C) ∧
+  is.getD (pc + 4) .bad = .alu true 0x0 T (.imm 8) ∧
+  is.getD (pc + 5) .bad = .ja (pc + 11) ∧
+  is.getD (pc + 6) .bad = .load 8 T C 0x50 ∧
+  is.getD (pc + 7) .bad = .alu true 0x0 T (.imm 0x2867) ∧
+  is.getD (pc + 8) .bad = .alu true 0x50 T (.imm 0xfffffffffffffff8) ∧
+  is.getD (pc + 9) .bad = .alu true 0x0 C (.reg T) ∧
+  is.getD (pc + 10) .bad = .alu true 0xb0 T (.reg C) ∧
+  is.getD (pc + 11) .bad = .alu true 0x0 N (.imm 0xffffffffffffffff) ∧
+  is.getD (pc + 12) .bad = .alu true 0xb0 C (.reg T) ∧
+  is.getD (pc + 13) .bad = .ja pc
+
+/-- The same for the walk's other shape (`SkipLoop2At`): the loop at `pc` leaves to `exit` with N zero, the cursor C where
+`skipAccounts` ends and the scratch T anything. -/
+theorem skip_loop_set2 {is : Array Insn} {pc exit N T C : Nat} (hl : SkipLoop2At is pc exit N T C)
+    (hNT : N ≠ T) (hNC : N ≠ C) (hTC : T ≠ C) {o : Out} :
+    ∀ (reg : Nat → UInt64) (frames : List Frame) (env : SvmState), Halts is ⟨reg, pc, frames, env⟩ o →
+    ∃ t s, skipV env (reg C) (reg N).toNat = s ∧ Halts is ⟨set (set (set reg N 0) T t) C s, exit, frames, env⟩ o := by
+  suffices h : ∀ reg frames env, Halts is ⟨reg, pc, frames, env⟩ o →
+      ∃ t, Halts is ⟨set (set (set reg N 0) T t) C (skipV env (reg C) (reg N).toNat), exit, frames, env⟩ o from
+    fun reg frames env hh => let ⟨t, h'⟩ := h reg frames env hh; ⟨t, _, rfl, h'⟩
+  suffices ∀ n reg frames env, (reg N).toNat = n → Halts is ⟨reg, pc, frames, env⟩ o →
+      ∃ t, Halts is ⟨set (set (set reg N 0) T t) C (skipV env (reg C) n), exit, frames, env⟩ o from
+    fun reg frames env => this _ reg frames env rfl
+  obtain ⟨h0, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13⟩ := hl
+  have hTN := hNT.symm; have hCN := hNC.symm; have hCT := hTC.symm
+  intro n
+  induction n with
+  | zero =>
+    intro reg frames env hr h
+    have hz : reg N = 0 := UInt64.toNat_inj.mp (by simpa using hr)
+    rw [halts_iff] at h
+    simp [step, h0, Src.get, jumpTaken, hz] at h
+    refine ⟨reg T, halts_congr_reg (fun i => ?_) h⟩
+    by_cases a : i = C <;> by_cases b : i = T <;> by_cases c : i = N <;> simp_all [set, skipV]
+  | succ n ih =>
+    intro reg frames env hr h
+    have hz : reg N ≠ 0 := by intro e; rw [e] at hr; simp at hr
+    have hdup := u8_toUInt64_eq (env.readU8 (reg C)) 255 (by decide)
+    have hn : (reg N + 18446744073709551615).toNat = n := by
+      rw [UInt64.toNat_add]; have := (reg N).toNat_lt; simp; omega
+    by_cases hd : env.readU8 (reg C) = 0xFF
+    · have hd' : (env.readU8 (reg C)).toUInt64 = 255 := hdup.mpr hd
+      iterate 11 (rw [halts_iff] at h; simp [step, set, load, Src.get, alu64, jumpTaken, hz, hd', h0, h1, h2, h3,
+        h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, hNT, hNC, hTC, hTN, hCN, hCT, Nat.add_assoc] at h)
+      obtain ⟨t, hh⟩ := ih _ frames env (by simpa [set, hNT, hNC] using hn) h
+      refine ⟨t, halts_congr_reg (fun i => ?_) hh⟩
+      by_cases a : i = C <;> by_cases b : i = T <;> by_cases c : i = N <;> simp_all [set, skipV, nextAcc, UInt64.add_comm]
+    · have hd' : (env.readU8 (reg C)).toUInt64 ≠ 255 := fun e => hd (hdup.mp e)
+      iterate 9 (rw [halts_iff] at h; simp [step, set, load, Src.get, alu64, jumpTaken, hz, hd', h0, h1, h2, h3,
+        h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, hNT, hNC, hTC, hTN, hCN, hCT, Nat.add_assoc] at h)
+      obtain ⟨t, hh⟩ := ih _ frames env (by simpa [set, hNT, hNC] using hn) h
+      refine ⟨t, halts_congr_reg (fun i => ?_) hh⟩
+      by_cases a : i = C <;> by_cases b : i = T <;> by_cases c : i = N <;> simp_all [set, skipV, nextAcc, UInt64.add_comm]
+
 /-- `x - k` as the build computes it, `x + (2^64 - k)`. -/
 theorem sub_lit (x : UInt64) (k : Nat) :
     x - (no_index (OfNat.ofNat k : UInt64)) = x + UInt64.ofNat (2 ^ 64 - k % 2 ^ 64) := by
@@ -120,7 +181,7 @@ def libDefs : Array Name := #[``SolanaM.runEntry, ``SolanaM.pure, ``SolanaM.requ
   ``Input.parseStrict1, ``Input.parseStrict2, ``AccountView.requireNonDup, ``ABI.nonDupMarker, ``Kit.requireSigner,
   ``Kit.requireWritable, ``Kit.requireKey, ``Kit.requireOwner, ``Kit.requireDistinct]
 
-def libThms : Array Name := #[``pure_eq, ``pubkeyEq_eq, ``Kit.MD.slow_eq, `Spec.slow_sp, ``solanaBind_apply, ``andThen_ok, ``andThen_err, ``UInt64.not_lt, ``UInt64.not_le,
+def libThms : Array Name := #[``pure_eq, ``zeroWords_apply, ``pubkeyEq_eq, ``Kit.MD.slow_eq, `Spec.slow_sp, ``solanaBind_apply, ``andThen_ok, ``andThen_err, ``UInt64.not_lt, ``UInt64.not_le,
   ``UInt64.add_assoc, ``UInt64.add_comm, ``add_left_comm', ``fold_lits, ``sub_lit, ``UInt64.toNat_add,
   ``nextCursor_eq, ``skipAccounts_eq']
 
@@ -422,7 +483,7 @@ def genIte : TacticM Unit := withMainContext do
 set_option hygiene false in
 /-- Step every goal's run until it exits (or reaches `stop`): account walks by their `SkipLoopAt` facts,
 branches that meet again (`joins`: branch ↦ meeting point) by `halts_join`, other branches split. -/
-partial def symGoals (loops : Array (Nat × Term × Bool)) (calls : Array (Nat × Term × Term)) (joins : Array (Nat × Nat)) (stop : Option Nat) : TacticM Unit := do
+partial def symGoals (loops : Array (Nat × Term × Name)) (calls : Array (Nat × Term × Term)) (joins : Array (Nat × Nat)) (stop : Option Nat) : TacticM Unit := do
   let mut acc := #[]
   for g in ← getUnsolvedGoals do
     setGoals [g]
@@ -449,7 +510,15 @@ where
         runT `(tactic| all_goals try obtain rfl := slow_err hm)
         runT `(tactic| all_goals try simp only at h)
         symGoals loops calls joins stop
-      else if let some (_, l, true) := loops.find? (·.1 == pc) then
+      else if let some (_, l, ``ZeroLoopAt) := loops.find? (·.1 == pc) then
+        -- lean-svm's zeroWords loop: the memory `zw`, in one step
+        runT `(tactic| have h' := zero_loop $l (by decide) _ _ _ h)
+        runT `(tactic| clear h)
+        runT `(tactic| obtain ⟨_, _, h⟩ := h')
+        runT `(tactic| simp only [Nat.reduceAdd, R_0, R_1, R_2, R_3, R_4, R_5, R_6, R_7, R_8, R_9, R_10,
+          set_R_0, set_R_1, set_R_2, set_R_3, set_R_4, set_R_5, set_R_6, set_R_7, set_R_8, set_R_9, set_R_10] at h)
+        symOne
+      else if let some (_, l, ``KeyEqAt) := loops.find? (·.1 == pc) then
         -- lean-svm's key comparison: its flag, `keyEqB`, in one step
         runT `(tactic| have h' := key_eq $l (by decide) h)
         runT `(tactic| clear h)
@@ -457,8 +526,11 @@ where
         runT `(tactic| simp only [Nat.reduceAdd, UInt64.add_zero, R_0, R_1, R_2, R_3, R_4, R_5, R_6, R_7, R_8, R_9, R_10,
           set_R_0, set_R_1, set_R_2, set_R_3, set_R_4, set_R_5, set_R_6, set_R_7, set_R_8, set_R_9, set_R_10] at h)
         symOne
-      else if let some (_, l, _) := loops.find? (·.1 == pc) then
-        runT `(tactic| have h' := skip_loop_set $l (by decide) (by decide) (by decide) _ _ _ h)
+      else if let some (_, l, k) := loops.find? (·.1 == pc) then
+        if k == ``SkipLoop2At then
+          runT `(tactic| have h' := skip_loop_set2 $l (by decide) (by decide) (by decide) _ _ _ h)
+        else
+          runT `(tactic| have h' := skip_loop_set $l (by decide) (by decide) (by decide) _ _ _ h)
         runT `(tactic| clear h)
         runT `(tactic| obtain ⟨_, _, hs, h⟩ := h')
         runT `(tactic| try simp only [R_0, R_1, R_2, R_3, R_4, R_5, R_6, R_7, R_8, R_9, R_10] at hs)
@@ -503,8 +575,8 @@ elab_rules : tactic
       return (q, (⟨sl⟩ : Term), (⟨dl⟩ : Term))
     let loops ← ls.getElems.mapM fun l => do
       let ty ← instantiateMVars (← inferType (← Term.elabTerm l none))
-      let some pc := (ty.getArg! 1).nat? | throwError "not a SkipLoopAt or KeyEqAt fact: {l}"
-      return (pc, (⟨l⟩ : Term), ty.isAppOf ``KeyEqAt)
+      let some pc := (ty.getArg! 1).nat? | throwError "not a SkipLoopAt, KeyEqAt or ZeroLoopAt fact: {l}"
+      return (pc, (⟨l⟩ : Term), ty.getAppFn.constName?.getD .anonymous)
     symGoals loops cs (bs.zip js |>.map fun (b, j) => (b.getNat, j.getNat)) (u.map (·.getNat))
 
 /-- `Refines Built.b src`, by `auto_sym` from the build's entry, then `src_leaf` at each exit. -/

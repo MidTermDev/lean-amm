@@ -13,7 +13,10 @@ every byte of the input region as the build did. Standard axioms only (propext, 
 
 ## What the generator finds in the build
 
-* lean-svm's account walk (`skipAccounts`, 13 instructions, any registers): a `SkipLoopAt` fact per loop.
+* lean-svm's account walk (`skipAccounts`, any registers): a `SkipLoopAt` fact per loop (13 instructions), or
+  `SkipLoop2At` (its other shape, 14).
+* lean-svm's `zeroWords` (its tail call a 7-instruction loop, any registers): a `ZeroLoopAt` fact
+  (Spec/ZeroWords.lean).
 * lean-svm's multiply-and-divide callee and its 64-step division loop (`SlowAt`, `DivLoopAt`, patterns read from
   Spec/MulDiv.lean).
 * lean-svm's inline 32-byte key comparison (`pubkeyEq`: four word compares leaving early to one end with a flag,
@@ -27,6 +30,7 @@ trusted.
 
 1. Steps the build symbolically from its entry (`halts_iff`), the registers kept as eleven values (`R`).
 2. At an account walk: `skip_loop_set` (the cursor becomes a variable `w` with `skipV … = w`).
+   At a `zeroWords` loop: `zero_loop` (the memory becomes `zw env base off n`, the source's `zeroWords_apply`).
    At a key comparison: `key_eq` (the flag becomes `if keyEqB … then 1 else 0`, `keyEqB` the source's
    `pubkeyEq` result by `pubkeyEq_eq`).
    At a call into mulDiv128Slow: `slow_call`, a case split on Kit's copy of the source's result.
@@ -48,6 +52,7 @@ trusted.
 | lean-svm HashCheck (sha256, clock syscalls, stack buffers) | proven automatically | 3 s |
 | RefProgs.CallTest (internal call, scratch at different stack addresses) | proven automatically | 1 s |
 | RefProgs.MulDivTest (mulDiv128Slow call, 64-step division loop) | proven automatically | 2 s |
+| RefProgs.ZeroTest (`zeroWords` over an account's data, the walk's other shape) | proven automatically | 1 s |
 | lean-svm Vault (three key comparisons, lamport transfer, log) | proven automatically | 6 s |
 | templates/program (`lsk new`: Kit's checks, `parseStrict2`) | proven automatically (`lsk prove`) | 13 s |
 | CompilerRegression, Lending, DutchAuction, BondingCurve | not handled (below) | |
@@ -62,5 +67,6 @@ trusted.
   different widths.
 * **CPI** (Lending, DutchAuction, BondingCurve: token transfers, PDA-signed): the build and the source build the
   instruction and account infos in different stack buffers; the AMM's hand proof needed `CpiSeesContents` as a
-  hypothesis and a per-call refinement lemma (Spec/Amm). No automatic counterpart yet. They also use `zeroWords`
-  (a loop with no summary yet) and `@[noinline]` handlers with many exits, which the stepper inlines.
+  hypothesis and a per-call refinement lemma (Spec/Amm). No automatic counterpart yet. They also walk the
+  accounts by calling a compiled `nextCursor` in a loop (a third shape, no summary yet), and have `@[noinline]`
+  handlers with many exits, which the stepper inlines.
