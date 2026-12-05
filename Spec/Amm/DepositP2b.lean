@@ -58,7 +58,7 @@ set_option maxHeartbeats 4000000 in
 /-- The deposit from 2070 (its first token program found) to its end, against `drest2b`. -/
 theorem dphase2b {f : Frame} {o : Out} {s E : SvmState} {rg : Nat → UInt64}
     {a0 prog ix c1 c2 c3 c4 c5 c6 c7 c8 c9 c10 c11 c12 c13 pA : UInt64}
-    (hH : CpiSeesContents s.cpiHandler) (hK : CpiKeepsLens s.cpiHandler) (hcpi : E.cpiHandler = s.cpiHandler)
+    (hH : CpiSeesContents s.cpiHandler) (hK : CpiKeepsLens s.cpiHandler) (htA : tokenProg s pA = true ∨ pA = c11) (hcpi : E.cpiHandler = s.cpiHandler)
     (hsp : s.stackSp = 0x200001000) (hag : AgreeFrom inputStart E s)
     (hc0 : InInput a0) (hc1 : InInput c1) (hc2 : InInput c2) (hc3 : InInput c3) (hc4 : InInput c4)
     (hc5 : InInput c5) (hc6 : InInput c6) (hc7 : InInput c7) (hc8 : InInput c8) (hc9 : InInput c9)
@@ -112,7 +112,7 @@ theorem dphase2b {f : Frame} {o : Out} {s E : SvmState} {rg : Nat → UInt64}
       exact fin_exit (pc := 2458) (by simp) h (by simp [set_apply, code, x2_0, htp2]) (by simp only [after]; agree_tac hag)
     sstep [htp2]
     iterate 2 bstep [x2_0, x2_6, x2_7, x2_8, x2_9, x2_10, htp2]
-    have key := dphase2c (pB := c13) hH hK (by simp only [writeU64_cpiHandler]; exact hcpi) hsp (by agree_tac hag) hc0 hc1
+    have key := dphase2c (pB := c13) hH hK htA (by simp only [writeU64_cpiHandler]; exact hcpi) hsp (by agree_tac hag) hc0 hc1
       hc2 hc3 hc4 hc5 hc6 hc7 hc8 hc9 hc10 hc11 hpA hc13 hix hprog hl0 hl2 hl3 hl4 hl5 hl6 hl7 hl8 hl9 hl10
       hg0 hg1 hg2 hg3 hg4 hg5 hg6 hg7 hg8 hg9 (by simp [set_apply, x2_9, x1_9]) (by simp [set_apply, x2_10, x1_10])
       (by simp (disch := decide) only [Kit.readU64_writeU64_same, rdlit64, s0])
@@ -140,7 +140,7 @@ theorem dphase2b {f : Frame} {o : Out} {s E : SvmState} {rg : Nat → UInt64}
   case pos =>
     sstep [h11]
     iterate 3 bstep [x1_0, x1_6, x1_7, x1_8, x1_9, x1_10, h11, s14]
-    have key := dphase2c (pB := c11) hH hK (by simp only [writeU64_cpiHandler]; exact hcpi) hsp (by agree_tac hag) hc0 hc1
+    have key := dphase2c (pB := c11) hH hK htA (by simp only [writeU64_cpiHandler]; exact hcpi) hsp (by agree_tac hag) hc0 hc1
       hc2 hc3 hc4 hc5 hc6 hc7 hc8 hc9 hc10 hc11 hpA hc11 hix hprog hl0 hl2 hl3 hl4 hl5 hl6 hl7 hl8 hl9 hl10
       hg0 hg1 hg2 hg3 hg4 hg5 hg6 hg7 hg8 hg9 (by simp [set_apply, x1_9]) (by simp [set_apply, x1_10])
       (by simp (disch := decide) only [Kit.readU64_writeU64_same, rdlit64, s0])
@@ -171,7 +171,7 @@ theorem dphase2b {f : Frame} {o : Out} {s E : SvmState} {rg : Nat → UInt64}
     exact fin_exit (pc := 2461) (by simp) h (by simp [set_apply, code]) (by simp only [after]; agree_tac hag)
   sstep [h12]
   iterate 3 bstep [x1_0, x1_6, x1_7, x1_8, x1_9, x1_10, h12, s11]
-  have key := dphase2c (pB := pA) hH hK (by simp only [writeU64_cpiHandler]; exact hcpi) hsp (by agree_tac hag) hc0 hc1
+  have key := dphase2c (pB := pA) hH hK htA (by simp only [writeU64_cpiHandler]; exact hcpi) hsp (by agree_tac hag) hc0 hc1
       hc2 hc3 hc4 hc5 hc6 hc7 hc8 hc9 hc10 hc11 hpA hpA hix hprog hl0 hl2 hl3 hl4 hl5 hl6 hl7 hl8 hl9 hl10
       hg0 hg1 hg2 hg3 hg4 hg5 hg6 hg7 hg8 hg9 (by simp [set_apply, x1_9]) (by simp [set_apply, x1_10])
       (by simp (disch := decide) only [Kit.readU64_writeU64_same, rdlit64, s0])
@@ -251,7 +251,7 @@ theorem dphase2 {f : Frame} {o : Out} {s E : SvmState} {rg : Nat → UInt64}
       exact fin_exit (pc := 2458) (by simp) h (by simp [set_apply, code, x2_0, htp]) (by simp only [after]; agree_tac hag)
     sstep [htp]
     iterate 4 bstep [x2_0, x2_6, x2_7, x2_8, x2_9, x2_10, htp, Kit.readU64_writeU64_same, rdlit64]
-    have key := dphase2b (pA := c12) (c13 := c13) hH hK (by simp only [writeU64_cpiHandler]; exact hcpi) hsp (by agree_tac hag)
+    have key := dphase2b (pA := c12) (c13 := c13) hH hK (Or.inl htp) (by simp only [writeU64_cpiHandler]; exact hcpi) hsp (by agree_tac hag)
       hc0 hc1 hc2 hc3 hc4 hc5 hc6 hc7 hc8 hc9 hc10 hc11 hc12 hc13 hix hprog hl0 hl2 hl3 hl4 hl5 hl6 hl7 hl8
       hl9 hl10 hg0 hg1 hg2 hg3 hg4 hg5 hg6 hg7 hg8 hg9 (by simp [set_apply, x2_9, x1_9]) (by simp [set_apply, x2_10, x1_10])
       (by simp (disch := decide) only [Kit.readU64_writeU64_same, rdlit64, s0])
@@ -283,7 +283,7 @@ theorem dphase2 {f : Frame} {o : Out} {s E : SvmState} {rg : Nat → UInt64}
     exact fin_exit (pc := 2461) (by simp) h (by simp [set_apply, code]) (by simp only [after]; agree_tac hag)
   sstep [h11]
   iterate 3 bstep [x1_0, x1_6, x1_7, x1_8, x1_9, x1_10, h11, Kit.readU64_writeU64_same, rdlit64]
-  have key := dphase2b (pA := c11) (c13 := c13) hH hK (by simp only [writeU64_cpiHandler]; exact hcpi) hsp (by agree_tac hag)
+  have key := dphase2b (pA := c11) (c13 := c13) hH hK (Or.inr rfl) (by simp only [writeU64_cpiHandler]; exact hcpi) hsp (by agree_tac hag)
       hc0 hc1 hc2 hc3 hc4 hc5 hc6 hc7 hc8 hc9 hc10 hc11 hc12 hc13 hix hprog hl0 hl2 hl3 hl4 hl5 hl6 hl7 hl8
       hl9 hl10 hg0 hg1 hg2 hg3 hg4 hg5 hg6 hg7 hg8 hg9 (by simp [set_apply, x1_9]) (by simp [set_apply, x1_10])
       (by simp (disch := decide) only [Kit.readU64_writeU64_same, rdlit64, s0])

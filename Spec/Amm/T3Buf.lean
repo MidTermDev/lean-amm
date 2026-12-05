@@ -159,6 +159,17 @@ theorem t3Buf_infos (m : SvmState) {b : UInt64} (tp x y z : UInt64) (op : UInt8)
     rw [t3_hdr_below hb _ _ _ _ _ _ _ (by decide) (by decide)] <;>
     simp (disch := frame_disch) only [Kit.readU64_writeU64_same, rd_w64_off, rd_w8_off, rd_w64_above, rd_w8_above]
 
+/-- The three account infos' key pointers, read back. -/
+theorem t3Buf_ikeys (m : SvmState) {b : UInt64} (tp x y z : UInt64) (op : UInt8) (amt : UInt64)
+    (hb : b.toNat + 4096 < 2 ^ 64) :
+    (t3Buf m b tp x y z op amt).readU64 (b + 88) = x + 8 ∧
+    (t3Buf m b tp x y z op amt).readU64 (b + 144) = y + 8 ∧
+    (t3Buf m b tp x y z op amt).readU64 (b + 200) = z + 8 := by
+  unfold t3Buf writeInfo; dsimp only
+  simp only [UInt64.add_assoc, UInt64.reduceAdd]
+  refine ⟨?_, ?_, ?_⟩ <;> rw [t3_hdr_below hb _ _ _ _ _ _ _ (by decide) (by decide)] <;>
+    simp (disch := frame_disch) only [readU64_writeU64_same, rd_w64_off, rd_w8_off]
+
 end frame
 
 /-- Two frames written by `t3Buf` over memories agreeing from `inputStart` up, with the same accounts and signer
@@ -249,12 +260,30 @@ theorem invoke_t3Buf {m1 m2 : SvmState} {b1 b2 tp x y z amt sp1 sl1 sp2 sl2 : UI
     simp only [decodeCpiInvocation, u3, decodeCpiInfos, List.mem_cons, List.not_mem_nil, or_false] at hi
     rcases hi with rfl | rfl | rfl <;> simp only [UInt64.add_assoc, UInt64.reduceAdd, UInt64.toNat_add] <;>
       simp <;> omega
+  have ser : ∀ i ∈ (decodeCpiInvocation (t3Buf m1 b1 tp x y z op amt).mem b1 (b1 + 88) 3 sp1 sl1).infos,
+      SerialInfo i := by
+    have hr : b1.toNat + 4096 < 2 ^ 64 := by simp [inputStart] at hb1 ⊢; omega
+    have f80 : ∀ c : UInt64, InInput c → b1.toNat + 344 ≤ (c + 80).toNat ∧ (c + 80).toNat + 8 < 2 ^ 64 :=
+      fun c hc => by have := hc.1; have := hc.2; rw [UInt64.toNat_add]; simp; omega
+    obtain ⟨⟨i0l, -, i0p, i0o⟩, ⟨i1l, -, i1p, i1o⟩, ⟨i2l, -, i2p, i2o⟩⟩ :=
+      t3Buf_infos m1 tp x y z op amt hr (f80 _ hx).1 (f80 _ hx).2 (f80 _ hy).1 (f80 _ hy).2 (f80 _ hz).1 (f80 _ hz).2
+    obtain ⟨k0, k1, k2⟩ := t3Buf_ikeys m1 tp x y z op amt hr
+    simp only [UInt64.add_assoc, UInt64.reduceAdd] at i0l i0p i0o i1l i1p i1o i2l i2p i2o
+    intro i hi
+    have hst := stk _ _ _ _ hb1 i hi
+    have u3 : UInt64.toNat 3 = 3 := rfl
+    simp only [decodeCpiInvocation, u3, decodeCpiInfos, List.mem_cons, List.not_mem_nil, or_false, memReadU64_eq,
+      UInt64.add_assoc, UInt64.reduceAdd] at hi
+    rcases hi with rfl | rfl | rfl
+    · exact serial_of hx k0 i0l i0o i0p hst
+    · exact serial_of hy k1 i1l i1o i1p hst
+    · exact serial_of hz k2 i2l i2o i2p hst
   obtain ⟨rc, t1, t2, e1, e2, hagt, ht1, ht2⟩ := invoke_agree (s1 := t3Buf m1 b1 tp x y z op amt)
     (s2 := t3Buf m2 b2 tp x y z op amt) (by rw [t3Buf_cpiHandler]; exact hH)
     (by rw [t3Buf_cpiHandler, t3Buf_cpiHandler]; exact hh)
     (t3Buf_sh (tp := tp) (amt := amt) (op := op) hb1 hb2 hag hx hy hz).2
     (by rw [pre b1 hb1' hb1, pre b2 hb2' hb2])
-    (view_t3Buf hb1 hb2 hag ht hx hy hz hseed) (stk _ _ _ _ hb1) (stk _ _ _ _ hb2)
+    (view_t3Buf hb1 hb2 hag ht hx hy hz hseed) ser (stk _ _ _ _ hb1) (stk _ _ _ _ hb2)
   refine ⟨rc, t1, t2, e1, e2, hagt, ?_, ?_⟩
   · rw [← ht1, ← t3Buf_eta m1]
   · rw [← ht2, ← t3Buf_eta m2]

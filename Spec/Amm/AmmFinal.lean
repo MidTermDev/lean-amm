@@ -9,10 +9,22 @@ import Spec.Amm.CurveFinal
 (`DepositIx`), swap (`SwapIx`), withdrawal (`WithdrawIx`) and curve opening (`OpenCurveIx`) input, for every CPI
 handler that
 
-* sees only what a called program sees (`CpiSeesContents`),
-* leaves each account it may write with at most 10 MiB of data (`CpiLensBounded`), and
-* never resizes an account (`CpiKeepsLens`; true of every call the AMM makes: SPL Token and Token-2022 transfers,
-  mints and burns).
+* sees only what a called program sees (`CpiSeesContents`: for account infos laid out as Agave serializes
+  accounts, its answer depends on the invocation's contents and the accounts' bytes, not on where in the
+  caller's stack the structures lie),
+* leaves each account it may write with at most 10 MiB of data (`CpiLensBounded`: for such infos, an account
+  that had at most 10 MiB still has), and
+* does not resize an account in a token transfer (`CpiKeepsLens`: only a `TransferChecked` to SPL Token or
+  Token-2022 with such infos is constrained).
+
+Each is narrowed to the invocations the AMM makes, so that it is plausibly true of Agave's own CPI and the theorem
+says something of the real runtime: Agave translates an invocation into owned values, reading an account info's
+bytes through its pointers and matching infos by key (`Spec/Cpi.lean`); `set_data_length` refuses an account above
+10 MiB (`CpiLen.lean`); neither token program resizes an account in `TransferChecked` (`DepLemmas.lean`). Each
+docstring says why. This is argued from Agave's code, not proven: Agave has no formal semantics. The handler is
+also a fixed function of the memory and the invocation; Agave's state outside the caller's memory (the
+transaction's accounts as the runtime holds them) is the same for the two runs compared, which make the same calls
+in the same order.
 -/
 
 namespace Spec.Amm

@@ -51,7 +51,7 @@ transfers, the signed mint and the pool's stores. -/
 theorem dphase5n {f : Frame} {o : Out} {s E : SvmState} {rg : Nat → UInt64}
     {a0 c1 c2 c3 c4 c5 c6 c7 c8 c9 c10 c11 pA pB payA payB shares newA newB newSupply : UInt64}
     {bump decA decB : UInt8}
-    (hH : CpiSeesContents s.cpiHandler) (hK : CpiKeepsLens s.cpiHandler) (hcpi : E.cpiHandler = s.cpiHandler)
+    (hH : CpiSeesContents s.cpiHandler) (hK : CpiKeepsLens s.cpiHandler) (htA : tokenProg s pA = true) (hcpi : E.cpiHandler = s.cpiHandler)
     (hsp : 0x200001000 - 64 ≤ s.stackSp.toNat) (hsp' : s.stackSp.toNat ≤ 0x200001000)
     (hag : AgreeFrom inputStart E s)
     (hc0 : InInput a0) (hc1 : InInput c1) (hc2 : InInput c2) (hc3 : InInput c3) (hc4 : InInput c4)
@@ -165,7 +165,7 @@ theorem dphase5n {f : Frame} {o : Out} {s E : SvmState} {rg : Nat → UInt64}
   have k2 := K1 c2 hc2 (fun a h1 h2 => away_gt (gap_len (ls1 _ hc2) g27) h2) (fun a h1 h2 => away_gt (gap_len (ls1 _ hc2) g23) h2)
     (fun a h1 h2 => away_gt (gap_len (ls1 _ hc2) g25) h2) (fun a h1 h2 => away_lt (gap_len (ls1 _ hc0) g02) h1)
   have ka := tc_len_kept (tp := pA) (amt := payA) (dec := decA) (sig := 0) (y := a0) 3 (by decide)
-    (by rw [hS1c]; exact hK) hS1a hS1b (by simpa using q3) fun k hk => by
+    (by rw [hS1c]; exact hK) (by rw [tokenProg_agree hS1s hpA]; exact htA) hpA hS1a hS1b (by simpa using q3) fun k hk => by
       rcases lt4_cases hk with rfl | rfl | rfl | rfl <;> simp only [UInt64.reduceMul]
       · exact ⟨by rw [q0]; exact hc7, by rw [q0, ls1 _ hc7]; exact hl7, fun _ a h1 h2 => by rw [q0]; exact away_gt (gap_len (ls1 _ hc0) g07) h2⟩
       · exact ⟨by rw [q1]; exact hc3, by rw [q1, ls1 _ hc3]; exact hl3, fun _ a h1 h2 => by rw [q1]; exact away_gt (gap_len (ls1 _ hc0) g03) h2⟩
@@ -396,7 +396,7 @@ transfers, the signed mint and the pool's stores. -/
 theorem dphase5f {f : Frame} {o : Out} {s E : SvmState} {rg : Nat → UInt64}
     {a0 c1 c2 c3 c4 c5 c6 c7 c8 c9 c10 c11 pA pB payA payB shares newSupply : UInt64}
     {bump decA decB : UInt8}
-    (hH : CpiSeesContents s.cpiHandler) (hK : CpiKeepsLens s.cpiHandler) (hcpi : E.cpiHandler = s.cpiHandler)
+    (hH : CpiSeesContents s.cpiHandler) (hK : CpiKeepsLens s.cpiHandler) (htA : tokenProg s pA = true) (hcpi : E.cpiHandler = s.cpiHandler)
     (hsp : 0x200001000 - 64 ≤ s.stackSp.toNat) (hsp' : s.stackSp.toNat ≤ 0x200001000)
     (hag : AgreeFrom inputStart E s)
     (hc0 : InInput a0) (hc1 : InInput c1) (hc2 : InInput c2) (hc3 : InInput c3) (hc4 : InInput c4)
@@ -509,7 +509,7 @@ theorem dphase5f {f : Frame} {o : Out} {s E : SvmState} {rg : Nat → UInt64}
   have k2 := K1 c2 hc2 (fun a h1 h2 => away_gt (gap_len (ls1 _ hc2) g27) h2) (fun a h1 h2 => away_gt (gap_len (ls1 _ hc2) g23) h2)
     (fun a h1 h2 => away_gt (gap_len (ls1 _ hc2) g25) h2) (fun a h1 h2 => away_lt (gap_len (ls1 _ hc0) g02) h1)
   have ka := tc_len_kept (tp := pA) (amt := payA) (dec := decA) (sig := 0) (y := a0) 3 (by decide)
-    (by rw [hS1c]; exact hK) hS1a hS1b (by simpa using q3) fun k hk => by
+    (by rw [hS1c]; exact hK) (by rw [tokenProg_agree hS1s hpA]; exact htA) hpA hS1a hS1b (by simpa using q3) fun k hk => by
       rcases lt4_cases hk with rfl | rfl | rfl | rfl <;> simp only [UInt64.reduceMul]
       · exact ⟨by rw [q0]; exact hc7, by rw [q0, ls1 _ hc7]; exact hl7, fun _ a h1 h2 => by rw [q0]; exact away_gt (gap_len (ls1 _ hc0) g07) h2⟩
       · exact ⟨by rw [q1]; exact hc3, by rw [q1, ls1 _ hc3]; exact hl3, fun _ a h1 h2 => by rw [q1]; exact away_gt (gap_len (ls1 _ hc0) g03) h2⟩

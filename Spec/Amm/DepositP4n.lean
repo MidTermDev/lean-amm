@@ -39,7 +39,7 @@ set_option maxHeartbeats 8000000 in
 theorem dphase4n {f : Frame} {o : Out} {s E : SvmState} {rg : Nat → UInt64}
     {a0 c1 c2 c3 c4 c5 c6 c7 c8 c9 c10 c11 pA pB maxA maxB minShares resA resB supply : UInt64}
     {bump decA decB : UInt8}
-    (hH : CpiSeesContents s.cpiHandler) (hK : CpiKeepsLens s.cpiHandler) (hcpi : E.cpiHandler = s.cpiHandler)
+    (hH : CpiSeesContents s.cpiHandler) (hK : CpiKeepsLens s.cpiHandler) (htA : tokenProg s pA = true) (hcpi : E.cpiHandler = s.cpiHandler)
     (hsp : s.stackSp = 0x200001000) (hag : AgreeFrom inputStart E s)
     (hc0 : InInput a0) (hc1 : InInput c1) (hc2 : InInput c2) (hc3 : InInput c3) (hc4 : InInput c4)
     (hc5 : InInput c5) (hc6 : InInput c6) (hc7 : InInput c7) (hc8 : InInput c8) (hc9 : InInput c9)
@@ -300,7 +300,7 @@ theorem dphase4n {f : Frame} {o : Out} {s E : SvmState} {rg : Nat → UInt64}
   have hs41 : AgreeFrom inputStart t4 s := (hag4.trans hag3).trans hs21
   have key := dphase5n (s := t4) (payA := p1) (payB := p2) (shares := shares) (newA := resA + p1) (newB := resB + p2)
     (newSupply := supply + shares) (bump := bump) (decA := decA) (decB := decB)
-    (by rw [hcpi4, hcpi3, hcpi2, hcpi1]; exact hH) (by rw [hcpi4, hcpi3, hcpi2, hcpi1]; exact hK)
+    (by rw [hcpi4, hcpi3, hcpi2, hcpi1]; exact hH) (by rw [hcpi4, hcpi3, hcpi2, hcpi1]; exact hK) (by rw [tokenProg_agree hs41 hpA]; exact htA)
     (by
       simp only [writeU64_cpiHandler]; rw [← hm4e]; simp only [writeU64_cpiHandler]; rw [← hm3e]
       rw [hc5', hcpi4, hcpi3, hcpi2, hcpi1])

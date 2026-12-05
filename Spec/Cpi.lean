@@ -10,18 +10,25 @@ can agree only for a handler that looks through the pointers rather than at them
 
 `CpiSeesContents h`: for two memories equal from `inputStart` up (the accounts) and two invocations with the
 same contents (`cpiView`: the program id's 32 bytes; each meta's key bytes and flags; the data bytes; each
-account info's fields but its own address; the seeds' bytes), `h` answers the same code, proposes the same
-memory from `inputStart` up, and the same new length for each account info.
+account info's fields but its own address; the seeds' bytes) whose account infos point into the input region as
+Agave lays an account out there (`SerialInfo`), `h` answers the same code, proposes the same memory from
+`inputStart` up, and the same new length for each account info.
 
 This is what Agave's runtime does: `cpi_common` translates the instruction (program id, metas by the keys they
 point to, data bytes) and the signer seeds into owned values, matches the account infos to the caller's
 accounts by key, and runs the callee on the accounts' bytes; what comes back is written into the accounts, and
-each info's `data_len` field is updated with the account's new length. Nothing depends on where in the caller's
-stack the structures were. lean-svm's `defaultCpiHandler` is meant in the same way (it reads the token and system
+each info's `data_len` field is updated with the account's new length. The bytes an account info points to (its
+key, lamports, owner and data) are read through its pointers; `SerialInfo` puts them in the input region, where
+the two memories agree, so nothing depends on where in the caller's stack the structures were. What else the
+callee's run depends on (its code, the sysvars, the transaction's other accounts) is not in the caller's memory
+at all, and is the same for the two runs being compared. So Agave's CPI, seen as a handler, plausibly satisfies
+`CpiSeesContents`; this is argued from its code, not proven (Agave has no formal semantics). Without
+`SerialInfo` it would not: an info pointing into the stack makes Agave read bytes the two memories need not
+share. lean-svm's `defaultCpiHandler` is meant in the same way (it reads the token and system
 instructions through the pointers); proving it of that function is left out here.
 
 `invoke_agree`: two calls of `sysInvokeSignedC` on memories agreeing from `inputStart` up, with invocations of
-the same contents and account infos in the stack, return the same code and leave memories agreeing from
+the same contents and account infos in the stack pointing into the input region (`SerialInfo`), return the same code and leave memories agreeing from
 `inputStart` up.
 -/
 
@@ -59,9 +66,28 @@ def cpiView (mem : UInt64 → UInt8) (inv : CpiInvocation) :=
 def newLens (p : UInt64 → UInt8) (infos : List CpiAccountInfo) : List UInt64 :=
   infos.map fun i => memReadU64 p (i.infoPtr + 16)
 
+/-- An account info pointing where Agave serializes an account at `a` in the input region: key at `a + 8`, owner
+at `a + 40`, lamports at `a + 72` (the data length word follows at `a + 80`), data at `a + 88`, with no wrap past
+2^64; the info itself lies below the input region (in the caller's stack). Every info the AMM passes is of this
+form: it builds each from an account's address found by walking the input. -/
+def SerialInfo (i : CpiAccountInfo) : Prop :=
+  i.ownerPtr = i.keyPtr + 32 ∧ i.lamportsPtr = i.keyPtr + 64 ∧ i.dataPtr = i.keyPtr + 80 ∧
+    inputStart.toNat ≤ i.keyPtr.toNat ∧ i.keyPtr.toNat + 128 < 2 ^ 64 ∧ i.infoPtr.toNat + 24 ≤ inputStart.toNat
+
+/-- Account info `i`'s data length word (8 bytes past its lamports) holds the length the info gives, and no account
+info of a different account may write any of its bytes: Agave writes it only as `i`'s account's new length. -/
+def OwnLenWord (m p : UInt64 → UInt8) (infos : List CpiAccountInfo) (i : CpiAccountInfo) : Prop :=
+  memReadU64 m (i.lamportsPtr + 8) = i.dataLen ∧
+    ∀ j ∈ infos, j.lamportsPtr ≠ i.lamportsPtr → ∀ k : UInt64, k < 8 →
+      cpiAccountWritable p j (i.lamportsPtr + 8 + k) = false
+
+/-- The handler sees only what a called program sees: on memories agreeing from `inputStart` up and invocations
+with the same `cpiView` whose infos are `SerialInfo`, the same code, the same proposal from `inputStart` up, and
+the same new lengths. Agave plausibly satisfies it: it reads an invocation only through `cpiView`'s contents and
+the bytes `SerialInfo` places in the input region (see the module doc). -/
 def CpiSeesContents (h : (UInt64 → UInt8) → CpiInvocation → UInt64 × (UInt64 → UInt8)) : Prop :=
   ∀ (m1 m2 : UInt64 → UInt8) (inv1 inv2 : CpiInvocation), (∀ a : UInt64, inputStart.toNat ≤ a.toNat → m1 a = m2 a) →
-    cpiView m1 inv1 = cpiView m2 inv2 →
+    cpiView m1 inv1 = cpiView m2 inv2 → (∀ i ∈ inv1.infos, SerialInfo i) →
     (h m1 inv1).1 = (h m2 inv2).1 ∧ (∀ a : UInt64, inputStart.toNat ≤ a.toNat → (h m1 inv1).2 a = (h m2 inv2).2 a) ∧
     newLens (h m1 inv1).2 inv1.infos = newLens (h m2 inv2).2 inv2.infos
 
@@ -103,6 +129,7 @@ theorem invoke_agree {s1 s2 : SvmState} {ix1 ip1 il1 sp1 sl1 ix2 ip2 il2 sp2 sl2
     (hpre : (ix1 == 0 || (il1 != 0 && ip1 == 0) || il1 > 255) = (ix2 == 0 || (il2 != 0 && ip2 == 0) || il2 > 255))
     (hv : cpiView s1.mem (decodeCpiInvocation s1.mem ix1 ip1 il1 sp1 sl1) =
       cpiView s2.mem (decodeCpiInvocation s2.mem ix2 ip2 il2 sp2 sl2))
+    (hser : ∀ i ∈ (decodeCpiInvocation s1.mem ix1 ip1 il1 sp1 sl1).infos, SerialInfo i)
     (hs1 : ∀ i ∈ (decodeCpiInvocation s1.mem ix1 ip1 il1 sp1 sl1).infos, i.infoPtr.toNat + 24 ≤ inputStart.toNat)
     (hs2 : ∀ i ∈ (decodeCpiInvocation s2.mem ix2 ip2 il2 sp2 sl2).infos, i.infoPtr.toNat + 24 ≤ inputStart.toNat) :
     ∃ rc t1 t2, sysInvokeSignedC ix1 ip1 il1 sp1 sl1 s1 = .ok rc t1 ∧ sysInvokeSignedC ix2 ip2 il2 sp2 sl2 s2 = .ok rc t2 ∧
@@ -111,7 +138,7 @@ theorem invoke_agree {s1 s2 : SvmState} {ix1 ip1 il1 sp1 sl1 ix2 ip2 il2 sp2 sl2
   rw [hpre]
   split
   · exact ⟨1, s1, s2, rfl, rfl, hag, rfl, rfl⟩
-  · obtain ⟨hrc, hmem, hlen⟩ := hH s1.mem s2.mem _ _ hag hv
+  · obtain ⟨hrc, hmem, hlen⟩ := hH s1.mem s2.mem _ _ hag hv hser
     have hv4 := congrArg (fun x => x.2.2.2.1) hv
     have key : ∀ r1 r2 : UInt64 × (UInt64 → UInt8), r1.1 = r2.1 →
         (∀ a : UInt64, inputStart.toNat ≤ a.toNat → r1.2 a = r2.2 a) →

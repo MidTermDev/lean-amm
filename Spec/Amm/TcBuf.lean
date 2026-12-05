@@ -288,6 +288,17 @@ def InfoAt (M : SvmState) (m : SvmState) (p acc : UInt64) : Prop :=
   M.readU64 (p + 8) = acc + 72 ∧ M.readU64 (p + 16) = m.readU64 (acc + 80) ∧ M.readU64 (p + 24) = acc + 88 ∧
     M.readU64 (p + 32) = acc + 40
 
+/-- An account info built from the address `acc` of an account in the input region, in a stack frame below it,
+points where Agave serializes that account (`SerialInfo`). -/
+theorem serial_of {i : CpiAccountInfo} {acc : UInt64} (ha : InInput acc) (hk : i.keyPtr = acc + 8)
+    (hl : i.lamportsPtr = acc + 72) (ho : i.ownerPtr = acc + 40) (hd : i.dataPtr = acc + 88)
+    (hip : i.infoPtr.toNat + 24 ≤ inputStart.toNat) : SerialInfo i := by
+  obtain ⟨h1, h2⟩ := ha
+  unfold SerialInfo
+  rw [hk, hl, ho, hd]
+  refine ⟨by rw [UInt64.add_assoc]; rfl, by rw [UInt64.add_assoc]; rfl, by rw [UInt64.add_assoc]; rfl, ?_, ?_, hip⟩ <;>
+    rw [UInt64.toNat_add] <;> simp <;> omega
+
 theorem tcBuf_infos (m : SvmState) {b : UInt64} (tp src mint dst auth amt : UInt64) (dec : UInt8)
     (hb : b.toNat + 4096 < 2 ^ 64)
     (hs : b.toNat + 344 ≤ (src + 80).toNat) (hs' : (src + 80).toNat + 8 < 2 ^ 64)
@@ -312,6 +323,28 @@ theorem tcBuf_infos (m : SvmState) {b : UInt64} (tp src mint dst auth amt : UInt
   refine ⟨⟨?_, ?_, ?_, ?_⟩, ⟨?_, ?_, ?_, ?_⟩, ⟨?_, ?_, ?_, ?_⟩, ⟨?_, ?_, ?_, ?_⟩⟩ <;>
     rw [hdr _ _ _ _ _ _ _ (by decide) (by decide)] <;>
     simp (disch := frame_disch) only [Kit.readU64_writeU64_same, rd_w64_off, rd_w8_off, rd_w64_above, rd_w8_above]
+
+/-- The four account infos' key pointers, read back. -/
+theorem tcBuf_ikeys (m : SvmState) {b : UInt64} (tp src mint dst auth amt : UInt64) (dec : UInt8)
+    (hb : b.toNat + 4096 < 2 ^ 64) :
+    (tcBuf m b tp src mint dst auth amt dec).readU64 (b + 104) = src + 8 ∧
+    (tcBuf m b tp src mint dst auth amt dec).readU64 (b + 160) = mint + 8 ∧
+    (tcBuf m b tp src mint dst auth amt dec).readU64 (b + 216) = dst + 8 ∧
+    (tcBuf m b tp src mint dst auth amt dec).readU64 (b + 272) = auth + 8 := by
+  have hdr : ∀ (s : SvmState) (d : UInt64) (v0 v1 v2 v3 v4 : UInt64), 40 ≤ d.toNat → d.toNat < 4000 →
+      (((((s.writeU64 b v0).writeU64 (b + 8) v1).writeU64 (b + 16) v2).writeU64 (b + 24) v3).writeU64
+        (b + 32) v4).readU64 (b + d) = s.readU64 (b + d) := by
+    intro s d v0 v1 v2 v3 v4 h1 h2
+    rw [rd_w64_off hb (c := 32) (by decide) h2 (by simp; omega),
+      rd_w64_off hb (c := 24) (by decide) h2 (by simp; omega),
+      rd_w64_off hb (c := 16) (by decide) h2 (by simp; omega),
+      rd_w64_off hb (c := 8) (by decide) h2 (by simp; omega),
+      Kit.readU64_writeU64_disjoint _ _ _ _ (by region_omega) (by region_omega) (by region_omega)]
+  unfold tcBuf writeInfo; dsimp only
+  simp only [UInt64.add_assoc, UInt64.reduceAdd]
+  refine ⟨?_, ?_, ?_, ?_⟩ <;>
+    rw [hdr _ _ _ _ _ _ _ (by decide) (by decide)] <;>
+    simp (disch := frame_disch) only [Kit.readU64_writeU64_same, rd_w64_off, rd_w8_off]
 
 end frame
 
@@ -401,6 +434,18 @@ set_option maxRecDepth 20000 in
 theorem tcBuf_eta (m : SvmState) (b tp src mint dst auth amt : UInt64) (dec : UInt8) :
     { m with mem := (tcBuf m b tp src mint dst auth amt dec).mem } = tcBuf m b tp src mint dst auth amt dec := rfl
 
+/-- The instruction's first data byte: 12, `TransferChecked`. -/
+theorem tcBuf_tag (m : SvmState) {b : UInt64} (tp src mint dst auth amt : UInt64) (dec : UInt8)
+    (hb : b.toNat + 4096 < 2 ^ 64) : (tcBuf m b tp src mint dst auth amt dec).mem (b + 328) = 12 := by
+  have z : ∀ (s : SvmState) (v : UInt64), (s.writeU64 b v).mem (b + 328) = s.mem (b + 328) := fun s v => by
+    have e := Kit.m_w64_off (s := s) (v := v) hb (c := 0) (d := 328) (by decide) (by decide) (by decide)
+    rwa [UInt64.add_zero] at e
+  unfold tcBuf writeInfo; dsimp only
+  rw [Kit.m_w64_off hb (c := 32) (by decide) (by decide) (by decide), Kit.m_w64_off hb (c := 24) (by decide) (by decide) (by decide),
+    Kit.m_w64_off hb (c := 16) (by decide) (by decide) (by decide), Kit.m_w64_off hb (c := 8) (by decide) (by decide) (by decide), z]
+  simp only [UInt64.add_assoc, UInt64.reduceAdd]
+  simp (disch := frame_disch) only [Kit.m_w64_off, Kit.m_w8_off, Kit.mem_writeU8_self]
+
 set_option maxRecDepth 20000 in
 theorem tcBuf_cpiHandler (m : SvmState) (b tp src mint dst auth amt : UInt64) (dec : UInt8) :
     (tcBuf m b tp src mint dst auth amt dec).cpiHandler = m.cpiHandler := rfl
@@ -433,12 +478,32 @@ theorem invoke_tcBuf {m1 m2 : SvmState} {b1 b2 tp src mint dst auth amt sp1 sl1 
     simp only [decodeCpiInvocation, u4, decodeCpiInfos, List.mem_cons, List.not_mem_nil, or_false] at hi
     rcases hi with rfl | rfl | rfl | rfl <;> simp only [UInt64.add_assoc, UInt64.reduceAdd, UInt64.toNat_add] <;>
       simp <;> omega
+  have ser : ∀ i ∈ (decodeCpiInvocation (tcBuf m1 b1 tp src mint dst auth amt dec).mem b1 (b1 + 104) 4 sp1 sl1).infos,
+      SerialInfo i := by
+    have hr : b1.toNat + 4096 < 2 ^ 64 := by simp [inputStart] at hb1 ⊢; omega
+    have f80 : ∀ c : UInt64, InInput c → b1.toNat + 344 ≤ (c + 80).toNat ∧ (c + 80).toNat + 8 < 2 ^ 64 :=
+      fun c hc => by have := hc.1; have := hc.2; rw [UInt64.toNat_add]; simp; omega
+    obtain ⟨⟨i0l, -, i0p, i0o⟩, ⟨i1l, -, i1p, i1o⟩, ⟨i2l, -, i2p, i2o⟩, ⟨i3l, -, i3p, i3o⟩⟩ :=
+      tcBuf_infos m1 tp src mint dst auth amt dec hr
+        (f80 _ hs).1 (f80 _ hs).2 (f80 _ hm).1 (f80 _ hm).2 (f80 _ hd).1 (f80 _ hd).2 (f80 _ ha).1 (f80 _ ha).2
+    obtain ⟨k0, k1, k2, k3⟩ := tcBuf_ikeys m1 tp src mint dst auth amt dec hr
+    simp only [UInt64.add_assoc, UInt64.reduceAdd] at i0l i0p i0o i1l i1p i1o i2l i2p i2o i3l i3p i3o
+    intro i hi
+    have hst := stk _ _ _ _ hb1 i hi
+    have u4 : UInt64.toNat 4 = 4 := rfl
+    simp only [decodeCpiInvocation, u4, decodeCpiInfos, List.mem_cons, List.not_mem_nil, or_false, memReadU64_eq,
+      UInt64.add_assoc, UInt64.reduceAdd] at hi
+    rcases hi with rfl | rfl | rfl | rfl
+    · exact serial_of hs k0 i0l i0o i0p hst
+    · exact serial_of hm k1 i1l i1o i1p hst
+    · exact serial_of hd k2 i2l i2o i2p hst
+    · exact serial_of ha k3 i3l i3o i3p hst
   obtain ⟨rc, t1, t2, e1, e2, hagt, ht1, ht2⟩ := invoke_agree (s1 := tcBuf m1 b1 tp src mint dst auth amt dec)
     (s2 := tcBuf m2 b2 tp src mint dst auth amt dec) (by rw [tcBuf_cpiHandler]; exact hH)
     (by rw [tcBuf_cpiHandler, tcBuf_cpiHandler]; exact hh)
     (tcBuf_sh (tp := tp) (amt := amt) (dec := dec) hb1 hb2 hag hs hm hd ha).2
     (by rw [pre b1 hb1' hb1, pre b2 hb2' hb2])
-    (view_tcBuf hb1 hb2 hag ht hs hm hd ha hseed) (stk _ _ _ _ hb1) (stk _ _ _ _ hb2)
+    (view_tcBuf hb1 hb2 hag ht hs hm hd ha hseed) ser (stk _ _ _ _ hb1) (stk _ _ _ _ hb2)
   refine ⟨rc, t1, t2, e1, e2, hagt, ?_, ?_⟩
   · rw [← ht1, ← tcBuf_eta m1]
   · rw [← ht2, ← tcBuf_eta m2]

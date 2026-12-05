@@ -76,7 +76,7 @@ set_option maxHeartbeats 4000000 in
 /-- The deposit from 2087 (its accounts and token programs found) to its end, against `drest2c`. -/
 theorem dphase2c {f : Frame} {o : Out} {s E : SvmState} {rg : Nat → UInt64}
     {a0 prog ix c1 c2 c3 c4 c5 c6 c7 c8 c9 c10 c11 pA pB : UInt64}
-    (hH : CpiSeesContents s.cpiHandler) (hK : CpiKeepsLens s.cpiHandler) (hcpi : E.cpiHandler = s.cpiHandler)
+    (hH : CpiSeesContents s.cpiHandler) (hK : CpiKeepsLens s.cpiHandler) (htA : tokenProg s pA = true ∨ pA = c11) (hcpi : E.cpiHandler = s.cpiHandler)
     (hsp : s.stackSp = 0x200001000) (hag : AgreeFrom inputStart E s)
     (hc0 : InInput a0) (hc1 : InInput c1) (hc2 : InInput c2) (hc3 : InInput c3) (hc4 : InInput c4)
     (hc5 : InInput c5) (hc6 : InInput c6) (hc7 : InInput c7) (hc8 : InInput c8) (hc9 : InInput c9)
@@ -138,6 +138,7 @@ theorem dphase2c {f : Frame} {o : Out} {s E : SvmState} {rg : Nat → UInt64}
     iterate 1 bstep [x2_0, htk]
     sstep [htk]
     exact fin_exit (pc := 2458) (by simp) h (by simp [fail_apply, andThen_err, set_apply, code, x2_0, htk]) (by simp only [after, fail_apply, andThen_err]; agree_tac hag)
+  have htA' : tokenProg s pA = true := htA.elim id fun e => e ▸ tokenProg_of_spl htk
   sstep [htk, requireRecorded_src]
   iterate 4 bstep [htk, x2_0, x2_6, x2_7, x2_8, x2_9, x2_10, s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13, s14]
   obtain ⟨v3, e3, rg3, hQ3, x3_0, x3_6, x3_7, x3_8, x3_9, x3_10, h⟩ :=
@@ -218,7 +219,7 @@ theorem dphase2c {f : Frame} {o : Out} {s E : SvmState} {rg : Nat → UInt64}
     exact fin_exit (pc := 2458) (by simp) h (by simp [fail_apply, andThen_err, set_apply, code, x8_0, hr8]) (by simp only [after, fail_apply, andThen_err]; agree_tac hag)
   sstep [hr8, requireRecorded_src, LeanAmm.offLpMint]
   iterate 2 bstep [hr8, x8_0, x8_6, x8_7, x8_8, x8_9, x8_10, s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13, s14]
-  have key := dphase3 hH hK hcpi hsp hag hc0 hc1 hc2 hc3 hc4 hc5 hc6 hc7 hc8 hc9 hc10 hc11 hpA hpB hl0 hl2 hl3
+  have key := dphase3 hH hK htA' hcpi hsp hag hc0 hc1 hc2 hc3 hc4 hc5 hc6 hc7 hc8 hc9 hc10 hc11 hpA hpB hl0 hl2 hl3
     hl4 hl5 hl6 hl7 hl8 hl9 hl10 hg0 hg1 hg2 hg3 hg4 hg5 hg6 hg7 hg8 hg9 hix
     (by simp [set_apply, x8_9]) (by simp [set_apply, x8_10]) s0 s1 s2 s3 s4 s5 s6 s7 s8 s9 s10 s14 s11 s12 h
   unfold drest3 at key

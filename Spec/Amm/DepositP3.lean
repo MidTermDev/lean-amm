@@ -50,7 +50,7 @@ set_option maxHeartbeats 8000000 in
 /-- The deposit from 2128 (its accounts checked) to its end, against `drest3`. -/
 theorem dphase3 {f : Frame} {o : Out} {s E : SvmState} {rg : Nat → UInt64}
     {a0 c1 c2 c3 c4 c5 c6 c7 c8 c9 c10 c11 pA pB ix : UInt64}
-    (hH : CpiSeesContents s.cpiHandler) (hK : CpiKeepsLens s.cpiHandler) (hcpi : E.cpiHandler = s.cpiHandler)
+    (hH : CpiSeesContents s.cpiHandler) (hK : CpiKeepsLens s.cpiHandler) (htA : tokenProg s pA = true) (hcpi : E.cpiHandler = s.cpiHandler)
     (hsp : s.stackSp = 0x200001000) (hag : AgreeFrom inputStart E s)
     (hc0 : InInput a0) (hc1 : InInput c1) (hc2 : InInput c2) (hc3 : InInput c3) (hc4 : InInput c4)
     (hc5 : InInput c5) (hc6 : InInput c6) (hc7 : InInput c7) (hc8 : InInput c8) (hc9 : InInput c9)
@@ -125,7 +125,7 @@ theorem dphase3 {f : Frame} {o : Out} {s E : SvmState} {rg : Nat → UInt64}
     bstep [hs0]
     have key := dphase4f (s := s) (maxA := maxA) (maxB := maxB) (minShares := minShares)
       (bump := s.readU8 (c1 + 96)) (decA := s.readU8 (c1 + 97)) (decB := s.readU8 (c1 + 98))
-      hH hK (by simp only [writeU64_cpiHandler]; exact hcpi) hsp (by agree_tac hag)
+      hH hK htA (by simp only [writeU64_cpiHandler]; exact hcpi) hsp (by agree_tac hag)
       hc0 hc1 hc2 hc3 hc4 hc5 hc6 hc7 hc8 hc9 hc10 hc11 hpA hpB hl0 hl2 hl3 hl4 hl5 hl6 hl7 hl8 hl9 hl10 hg0 hg1 hg2 hg3 hg4 hg5 hg6 hg7 hg8 hg9 hpA hpB ha0 hl3 hl4
       (by simp [set_apply]) (by simp [set_apply]) (by simp [set_apply, r9]) (by simp [set_apply, r10])
       (by simp (disch := decide) only [Kit.readU64_writeU64_same, rdlit64, s0]) (by simp (disch := decide) only [Kit.readU64_writeU64_same, rdlit64, s2]) (by simp (disch := decide) only [Kit.readU64_writeU64_same, rdlit64, s3]) (by simp (disch := decide) only [Kit.readU64_writeU64_same, rdlit64, s4]) (by simp (disch := decide) only [Kit.readU64_writeU64_same, rdlit64, s5]) (by simp (disch := decide) only [Kit.readU64_writeU64_same, rdlit64, s6]) (by simp (disch := decide) only [Kit.readU64_writeU64_same, rdlit64, s7]) (by simp (disch := decide) only [Kit.readU64_writeU64_same, rdlit64, s8]) (by simp (disch := decide) only [Kit.readU64_writeU64_same, rdlit64, s9]) (by simp (disch := decide) only [Kit.readU64_writeU64_same, rdlit64, s10]) (by simp (disch := decide) only [Kit.readU64_writeU64_same, rdlit64, s11]) (by simp (disch := decide) only [Kit.readU64_writeU64_same, rdlit64, s12]) (by simp (disch := decide) only [Kit.readU64_writeU64_same, rdlit64, s13]) (by simp (disch := decide) only [Kit.readU64_writeU64_same, rdlit64]) (by simp (disch := decide) only [Kit.readU64_writeU64_same, rdlit64]) (by simp (disch := decide) only [Kit.readU64_writeU64_same, rdlit64]) (by simp (disch := decide) only [Kit.readU64_writeU64_same, rdlit64]) h
@@ -137,7 +137,7 @@ theorem dphase3 {f : Frame} {o : Out} {s E : SvmState} {rg : Nat → UInt64}
     have key := dphase4n (s := s) (maxA := maxA) (maxB := maxB) (minShares := minShares) (resA := resA)
       (resB := resB) (supply := supply)
       (bump := s.readU8 (c1 + 96)) (decA := s.readU8 (c1 + 97)) (decB := s.readU8 (c1 + 98))
-      hH hK (by simp only [writeU64_cpiHandler]; exact hcpi) hsp (by agree_tac hag)
+      hH hK htA (by simp only [writeU64_cpiHandler]; exact hcpi) hsp (by agree_tac hag)
       hc0 hc1 hc2 hc3 hc4 hc5 hc6 hc7 hc8 hc9 hc10 hc11 hpA hpB hl0 hl2 hl3 hl4 hl5 hl6 hl7 hl8 hl9 hl10 hg0 hg1 hg2 hg3 hg4 hg5 hg6 hg7 hg8 hg9 hs0
       (by simp [set_apply]) (by simp [set_apply]) (by simp [set_apply]) (by simp [set_apply, r9]) (by simp [set_apply, r10])
       (by simp (disch := decide) only [Kit.readU64_writeU64_same, rdlit64, s0]) (by simp (disch := decide) only [Kit.readU64_writeU64_same, rdlit64, s2]) (by simp (disch := decide) only [Kit.readU64_writeU64_same, rdlit64, s3]) (by simp (disch := decide) only [Kit.readU64_writeU64_same, rdlit64, s4]) (by simp (disch := decide) only [Kit.readU64_writeU64_same, rdlit64, s5]) (by simp (disch := decide) only [Kit.readU64_writeU64_same, rdlit64, s6]) (by simp (disch := decide) only [Kit.readU64_writeU64_same, rdlit64, s7]) (by simp (disch := decide) only [Kit.readU64_writeU64_same, rdlit64, s8]) (by simp (disch := decide) only [Kit.readU64_writeU64_same, rdlit64, s9]) (by simp (disch := decide) only [Kit.readU64_writeU64_same, rdlit64, s10]) (by simp (disch := decide) only [Kit.readU64_writeU64_same, rdlit64, s11]) (by simp (disch := decide) only [Kit.readU64_writeU64_same, rdlit64, s12]) (by simp (disch := decide) only [Kit.readU64_writeU64_same, rdlit64, s13]) (by simp (disch := decide) only [Kit.readU64_writeU64_same, rdlit64]) (by simp (disch := decide) only [Kit.readU64_writeU64_same, rdlit64]) (by simp (disch := decide) only [Kit.readU64_writeU64_same, rdlit64]) (by simp (disch := decide) only [Kit.readU64_writeU64_same, rdlit64]) (by simp (disch := decide) only [Kit.readU64_writeU64_same, rdlit64]) (by simp (disch := decide) only [Kit.readU64_writeU64_same, rdlit64]) h

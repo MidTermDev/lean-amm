@@ -6,7 +6,7 @@ import Spec.Amm.SwapFinal
 
 `amm_deposit_refines_cpi`: build/lean_amm.so refines `LeanAmm.entrypoint` on every deposit input (`DepositIx`)
 whose CPI handler sees only what a called program sees (`CpiSeesContents`) and keeps account lengths
-(`CpiKeepsLens`).
+in token transfers (`CpiKeepsLens`).
 -/
 
 set_option linter.unusedSimpArgs false

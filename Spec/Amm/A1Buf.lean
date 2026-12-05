@@ -169,6 +169,14 @@ theorem a1Buf_facts (m : SvmState) {b : UInt64} (sys pda space : UInt64) (tag : 
     simp (disch := frame_disch) only [readU64_writeU64_same, rd_w64_off, rd_w8_off, rd_w32_off, m_w64_off, m_w8_off,
       Kit.mem_writeU8_self, w0, w1, w2, w3, rd_w64_base, m_w64_base]
 
+/-- The account info's key pointer, read back. -/
+theorem a1Buf_ikey (m : SvmState) {b : UInt64} (sys pda space : UInt64) (tag : UInt32) (key : UInt64) (bump : UInt8)
+    (hb : b.toNat + 4096 < 2 ^ 64) : (a1Buf m b sys pda space tag key bump).readU64 (b + 56) = pda + 8 := by
+  simp only [a1Buf, UInt64.add_assoc, UInt64.reduceAdd]
+  unfold writeInfo
+  simp only [UInt64.add_assoc, UInt64.reduceAdd]
+  simp (disch := frame_disch) only [readU64_writeU64_same, rd_w64_off, rd_w8_off, rd_w32_off, rd_w64_base]
+
 end frame2
 
 theorem a1Buf_seeds (m : SvmState) {b : UInt64} (sys pda space : UInt64) (tag : UInt32) (key : UInt64) (bump : UInt8)
@@ -268,12 +276,27 @@ theorem invoke_a1Buf {m1 m2 : SvmState} {b1 b2 sys pda space key : UInt64} {tag 
     have u1 : UInt64.toNat 1 = 1 := rfl
     simp only [decodeCpiInvocation, u1, decodeCpiInfos, List.mem_cons, List.not_mem_nil, or_false] at hi
     subst hi; simp only [UInt64.toNat_add]; simp; omega
+  have ser : ∀ i ∈ (decodeCpiInvocation (a1Buf m1 b1 sys pda space tag key bump).mem b1 (b1 + 56) 1 (b1 + 96 + 88) 1).infos,
+      SerialInfo i := by
+    have hr : b1.toNat + 4096 < 2 ^ 64 := by simp [inputStart] at hb1 ⊢; omega
+    have f80 : b1.toNat + 344 ≤ (pda + 80).toNat ∧ (pda + 80).toNat + 8 < 2 ^ 64 := by
+      have := hp.1; have := hp.2; rw [UInt64.toNat_add]; simp; omega
+    obtain ⟨-, -, -, -, -, -, ⟨il, -, ip, io⟩, -⟩ := a1Buf_facts m1 sys pda space tag key bump hr f80.1 f80.2
+    have k0 := a1Buf_ikey m1 sys pda space tag key bump hr
+    simp only [UInt64.add_assoc, UInt64.reduceAdd] at il ip io
+    intro i hi
+    have hst := stk _ _ _ _ hb1 i hi
+    have u1 : UInt64.toNat 1 = 1 := rfl
+    simp only [decodeCpiInvocation, u1, decodeCpiInfos, List.mem_cons, List.not_mem_nil, or_false, memReadU64_eq,
+      UInt64.add_assoc, UInt64.reduceAdd] at hi
+    subst hi
+    exact serial_of hp k0 il io ip hst
   obtain ⟨rc, t1, t2, e1, e2, hagt, ht1, ht2⟩ := invoke_agree (s1 := a1Buf m1 b1 sys pda space tag key bump)
     (s2 := a1Buf m2 b2 sys pda space tag key bump) (by rw [a1Buf_cpiHandler]; exact hH)
     (by rw [a1Buf_cpiHandler, a1Buf_cpiHandler]; exact hh)
     (a1Buf_sh (sys := sys) (space := space) (tag := tag) (key := key) (bump := bump) hb1 hb2 hag hp).2
     (by rw [pre b1 hb1' hb1, pre b2 hb2' hb2])
-    (view_a1Buf hb1 hb2 hag hs hp hk) (stk _ _ _ _ hb1) (stk _ _ _ _ hb2)
+    (view_a1Buf hb1 hb2 hag hs hp hk) ser (stk _ _ _ _ hb1) (stk _ _ _ _ hb2)
   refine ⟨rc, t1, t2, e1, e2, hagt, ?_, ?_⟩
   · rw [← ht1, ← a1Buf_eta m1]
   · rw [← ht2, ← a1Buf_eta m2]
