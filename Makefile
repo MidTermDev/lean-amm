@@ -7,6 +7,8 @@
 # make refine-ex IMAGE=…   the same for lean-svm's nine example programs, on the inputs its own tests give them
 # make proven   lean-svm's example programs built, and the kernel checks that the bytes of each one in
 #               PROVEN do what its Lean source says (Spec/: the semantics, Spec/Built: this build, Spec/Proofs)
+# make autoproof   the same with no proof by hand: for each program in AUTO, scripts/proof-gen.mjs writes the theorem
+#               (Spec/Auto/<name>.lean) and refine_auto (Spec/Auto.lean) proves it; what it covers: Spec/AUTO.md
 # make spec-check IMAGE=…   the semantics those proofs use (Spec/Sbpf.lean) against leanClient's model, case by case
 # make web      the market page's bundle, web/app.js
 # make onchain PROGRAM=<address> [URL=…]   is that program this build, the one the proofs are about?
@@ -67,10 +69,20 @@ proven:
 		$${p##*:} > Spec/Built/$${p##*:}.lean; done
 	$(LAKE) build Spec
 
+AUTO = Examples.Noop:noop Examples.Counter:counter Examples.HashCheck:hashcheck \
+	RefProgs.CallTest:calltest RefProgs.MulDivTest:muldivtest
+autoproof:
+	$(LAKE) build Examples RefProgs
+	mkdir -p build/lsvm/build Spec/Auto
+	for p in $(AUTO); do m=$${p%%:*}; n=$${p##*:}; $(LAKE) exe lean-svm build $$m $$m.entrypoint \
+		-o build/lsvm/build/$$n.so > /dev/null && node scripts/spec-gen.mjs build/lsvm/build/$$n.so $$n > Spec/Built/$$n.lean \
+		&& node scripts/proof-gen.mjs $$n $$m $$m > Spec/Auto/$$n.lean || exit 1; done
+	$(LAKE) build $(foreach p,$(AUTO),Spec.Auto.$(lastword $(subst :, ,$(p))))
+
 spec-check: refine-ex
 	$(LAKE) build spec-image
 	RUNNER=spec-image scripts/refine-ex.sh build/lsvm/cases $(IMAGE)
 	RUNNER=spec-image scripts/refine-ex.sh build/lsvm/mutated $(IMAGE)
 	REFINE=spec-image scripts/refine.sh build/refine/cases $(IMAGE)
 
-.PHONY: test proofs refine refine-ex onchain verify-image web proven spec-check
+.PHONY: test proofs refine refine-ex onchain verify-image web proven autoproof spec-check
