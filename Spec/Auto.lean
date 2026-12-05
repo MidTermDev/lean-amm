@@ -2,6 +2,7 @@ import Spec.MulDiv
 import Spec.Tactics
 import Spec.AutoMem
 import Spec.KeyEq
+import Kit.Checks
 
 /-!
 # Refinement proofs written by a tactic
@@ -115,7 +116,9 @@ def libDefs : Array Name := #[``SolanaM.runEntry, ``SolanaM.pure, ``SolanaM.requ
   ``AccountView.ownerPtr, ``AccountView.keyPtr, ``AccountView.dataPtr, ``AccountView.dataLen, ``AccountView.lamports,
   ``AccountView.setLamports, ``AccountView.readDataU8, ``AccountView.readDataU64, ``AccountView.writeDataU8,
   ``AccountView.writeDataU64, ``ABI.accIsWritableOffset, ``ABI.accIsSignerOffset, ``ABI.accOwnerOffset,
-  ``ABI.accKeyOffset, ``ABI.accDataLenOffset, ``ABI.accDataOffset, ``ABI.accLamportsOffset, ``Err.notEnoughAccountKeys, ``store, ``Kit.MD.mulDiv64]
+  ``ABI.accKeyOffset, ``ABI.accDataLenOffset, ``ABI.accDataOffset, ``ABI.accLamportsOffset, ``Err.notEnoughAccountKeys, ``store, ``Kit.MD.mulDiv64,
+  ``Input.parseStrict1, ``Input.parseStrict2, ``AccountView.requireNonDup, ``ABI.nonDupMarker, ``Kit.requireSigner,
+  ``Kit.requireWritable, ``Kit.requireKey, ``Kit.requireOwner, ``Kit.requireDistinct]
 
 def libThms : Array Name := #[``pure_eq, ``pubkeyEq_eq, ``Kit.MD.slow_eq, `Spec.slow_sp, ``solanaBind_apply, ``andThen_ok, ``andThen_err, ``UInt64.not_lt, ``UInt64.not_le,
   ``UInt64.add_assoc, ``UInt64.add_comm, ``add_left_comm', ``fold_lits, ``sub_lit, ``UInt64.toNat_add,
