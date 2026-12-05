@@ -15,6 +15,6 @@ set_option maxHeartbeats 0 in
 set_option maxRecDepth 200000 in
 theorem counter_refines : Refines Built.counter Examples.Counter.entrypoint := by
   refine_auto counter Examples.Counter [counter_loop_15, counter_key_34]
-    [5 => 14, 17 => 25, 37 => 39, 39 => 57, 42 => 57, 47 => 57, 53 => 55]
+    [5 => 14, 17 => 25]
 
 end Spec.Auto
