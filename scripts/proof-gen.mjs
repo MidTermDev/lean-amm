@@ -55,6 +55,36 @@ for (let p = 0; p + 22 < is.length; p++) {
     `.alu true 0xb0 0 (.imm 0x0)`, `.alu true 0xb0 ${Mr} (.reg 0)`, `.alu true 0xb0 ${F} (.reg ${Mr})`];
   if (want.every((w, i) => is[p + i] === w)) keys.push({ p, args: `${A} ${B} ${F} ${L} ${Mr} ${PA} ${PB} ${hx(o)} ${hx(q)}`, regs: `${A} ${B} ${F} ${L} ${Mr} ${PA} ${PB}` });
 }
+// lean-svm's walk calling a compiled nextCursor (Spec/SkipCall.lean's SkipCallAt, NextFnAt): pc ↦ registers.
+const nextFns = [];
+for (let f = 0; f + 11 < is.length; f++) {
+  const m = is[f].match(/^\.load 1 (\d+) 1 0x0$/);
+  if (!m) continue;
+  const T = m[1];
+  const want = [`.load 1 ${T} 1 0x0`, `.jmp true 0x10 ${T} (.imm 0xff) ${f + 6}`, `.alu true 0xb0 ${T} (.reg 1)`,
+    `.alu true 0x0 ${T} (.imm 0x8)`, `.alu true 0xb0 0 (.reg ${T})`, `.exit`, `.load 8 ${T} 1 0x50`,
+    `.alu true 0x0 ${T} (.imm 0x2867)`, `.alu true 0x50 ${T} (.imm 0xfffffffffffffff8)`, `.alu true 0x0 1 (.reg ${T})`,
+    `.alu true 0xb0 0 (.reg 1)`, `.exit`];
+  if (want.every((w, i) => is[f + i] === w) && +T >= 2 && +T <= 5) nextFns.push({ f, T });
+}
+const walks = [];
+for (let pc = 0; pc + 6 < is.length; pc++) {
+  const m = is[pc].match(/^\.jmp true 0x10 (\d+) \(\.imm 0x0\) (\d+)$/), c = is[pc + 1].match(/^\.alu true 0xb0 1 \(\.reg (\d+)\)$/),
+    k = is[pc + 2].match(/^\.call (\d+)$/);
+  if (!m || !c || !k) continue;
+  const [N, exit, C, F] = [m[1], m[2], c[1], +k[1]];
+  const fn = nextFns.find((x) => x.f === F);
+  const want = [`.jmp true 0x10 ${N} (.imm 0x0) ${exit}`, `.alu true 0xb0 1 (.reg ${C})`, `.call ${F}`, `.alu true 0xb0 1 (.reg 0)`,
+    `.alu true 0x0 ${N} (.imm 0xffffffffffffffff)`, `.alu true 0xb0 ${C} (.reg 1)`, `.ja ${pc}`];
+  if (fn && want.every((w, i) => is[pc + i] === w) && N !== C && [N, C].every((r) => +r >= 6 && +r <= 9))
+    walks.push({ pc, args: `${exit} ${N} ${C} ${F} ${fn.T}` });
+}
+// (and each other call of it)
+const ncalls = [];
+is.forEach((x, p) => {
+  const k = x.match(/^\.call (\d+)$/), fn = k && nextFns.find((f) => f.f === +k[1]);
+  if (fn && !walks.some((w) => w.pc + 2 === p)) ncalls.push({ p, args: `${fn.f} ${fn.T}` });
+});
 // lean-svm's zeroWords loop (Spec/ZeroWords.lean's ZeroLoopAt): p ↦ registers.
 const zeros = [];
 for (let p = 0; p + 6 < is.length; p++) {
@@ -67,7 +97,7 @@ for (let p = 0; p + 6 < is.length; p++) {
   if (want.every((w, i) => is[p + i] === w) && new Set([N, T, B, O]).size === 4) zeros.push({ p, args: `${B} ${O} ${N} ${T}` });
 }
 // Branches whose two paths meet again (a diamond, perhaps with diamonds inside): branch ↦ meeting point.
-const heads = new Set([...loops.map((l) => l.pc), ...zeros.map((z) => z.p), ...slows.flatMap((c) => [c.q, c.p]), ...keys.map((k) => k.p)]), memo = new Map();
+const heads = new Set([...loops.map((l) => l.pc), ...ncalls.map((c) => c.p), ...walks.map((w) => w.pc), ...zeros.map((z) => z.p), ...slows.flatMap((c) => [c.q, c.p]), ...keys.map((k) => k.p)]), memo = new Map();
 const walk = (p) => {
   const seq = [];
   while (seq.length < 400 && p < is.length && !seq.includes(p)) {
@@ -105,7 +135,10 @@ open LeanSVM
 ${loops.map((l) => `
 theorem ${name}_loop_${l.pc} : ${l.k} Built.${name}Is ${l.pc} ${l.exit} ${l.N} ${l.T} ${l.C} := by simp [${l.k}]`).join('')}${keys.map((k) => `
 theorem ${name}_key_${k.p} : KeyEqAt Built.${name}Is ${k.p} ${k.args} := by simp [KeyEqAt]
-theorem ${name}_keyr_${k.p} : KeyRegs ${k.regs} := by decide`).join('')}${zeros.map((z) => `
+theorem ${name}_keyr_${k.p} : KeyRegs ${k.regs} := by decide`).join('')}${walks.map((w) => `
+theorem ${name}_walk_${w.pc} : SkipCallFact Built.${name}Is ${w.pc} ${w.args} := by
+  simp [SkipCallFact, SkipCallAt, NextFnAt]`).join('')}${ncalls.map((c) => `
+theorem ${name}_ncall_${c.p} : NextCallAt Built.${name}Is ${c.p} ${c.args} := by simp [NextCallAt, NextFnAt]`).join('')}${zeros.map((z) => `
 theorem ${name}_zero_${z.p} : ZeroLoopAt Built.${name}Is ${z.p} ${z.args} := by simp [ZeroLoopAt]`).join('')}${slows.map((c) => `
 theorem ${name}_slow_${c.q} : SlowAt Built.${name}Is ${c.q} ${c.p} := by simp [SlowAt]
 theorem ${name}_div_${c.p} : DivLoopAt Built.${name}Is ${c.p} := by simp [DivLoopAt]`).join('')}
@@ -113,7 +146,7 @@ theorem ${name}_div_${c.p} : DivLoopAt Built.${name}Is ${c.p} := by simp [DivLoo
 set_option maxHeartbeats 0 in
 set_option maxRecDepth 200000 in
 theorem ${name}_refines : ${laid ? 'RefinesOn InputLaidOut' : 'Refines'} Built.${name} ${ns}.entrypoint := by
-  refine_auto ${name} ${ns} [${[...loops.map((l) => `${name}_loop_${l.pc}`), ...keys.map((k) => `${name}_key_${k.p}`), ...zeros.map((z) => `${name}_zero_${z.p}`)].join(', ')}]
+  refine_auto ${name} ${ns} [${[...loops.map((l) => `${name}_loop_${l.pc}`), ...keys.map((k) => `${name}_key_${k.p}`), ...zeros.map((z) => `${name}_zero_${z.p}`), ...walks.map((w) => `${name}_walk_${w.pc}`), ...ncalls.map((c) => `${name}_ncall_${c.p}`)].join(', ')}]
     [${joins.join(', ')}]${slows.length ? ` calls [${slows.map((c) => `${name}_slow_${c.q} ${name}_div_${c.p}`).join(', ')}]` : ''}${laid ? ' laid_out' : ''}
 
 end Spec.Auto`);

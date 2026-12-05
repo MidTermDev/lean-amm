@@ -3,6 +3,7 @@ import Spec.Tactics
 import Spec.AutoMem
 import Spec.KeyEq
 import Spec.ZeroWords
+import Spec.SkipCall
 import Spec.Layout
 import Spec.Far
 import Spec.RefinesOn
@@ -570,6 +571,24 @@ where
         runT `(tactic| obtain ⟨_, _, h⟩ := h')
         runT `(tactic| simp only [Nat.reduceAdd, R_0, R_1, R_2, R_3, R_4, R_5, R_6, R_7, R_8, R_9, R_10,
           set_R_0, set_R_1, set_R_2, set_R_3, set_R_4, set_R_5, set_R_6, set_R_7, set_R_8, set_R_9, set_R_10] at h)
+        symOne
+      else if let some (_, l, ``NextCallAt) := loops.find? (·.1 == pc) then
+        -- a call of the compiled `nextCursor`: its result, a cursor variable
+        runT `(tactic| have h' := next_call $l (by decide) _ _ _ (by simp) h)
+        runT `(tactic| clear h)
+        runT `(tactic| obtain ⟨_, _, h⟩ := h')
+        runT `(tactic| simp only [R_0, R_1, R_2, R_3, R_4, R_5, R_6, R_7, R_8, R_9, R_10, set_R_0, set_R_1, set_R_2,
+          set_R_3, set_R_4, set_R_5, set_R_6, set_R_7, set_R_8, set_R_9, set_R_10, nextAcc, Nat.reduceAdd] at h)
+        genIte
+        symOne
+      else if let some (_, l, ``SkipCallFact) := loops.find? (·.1 == pc) then
+        -- lean-svm's walk calling `nextCursor`: as one step
+        runT `(tactic| have h' := skip_call ($l).1 ($l).2 (by decide) _ _ _ (by simp) h)
+        runT `(tactic| clear h)
+        runT `(tactic| obtain ⟨_, _, _, _, hs, h⟩ := h')
+        runT `(tactic| try simp only [R_0, R_1, R_2, R_3, R_4, R_5, R_6, R_7, R_8, R_9, R_10] at hs)
+        runT `(tactic| try simp only [set_R_0, set_R_1, set_R_2, set_R_3, set_R_4, set_R_5, set_R_6, set_R_7, set_R_8,
+          set_R_9, set_R_10] at h)
         symOne
       else if let some (_, l, ``KeyEqAt) := loops.find? (·.1 == pc) then
         -- lean-svm's key comparison: its flag, `keyEqB`, in one step
