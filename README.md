@@ -9,9 +9,9 @@ The app: **[amm.leanclient.app](https://amm.leanclient.app)**.
 - **No admin instruction.** No instruction lets any key change a pool, pause it, take a fee from it or take
   from it. The program itself can be upgraded by its deployer; the build on chain is verified against this
   repository. Anyone can open a pool for any two SPL Token or Token-2022 tokens.
-- **Proven arithmetic.** Lean's kernel checks that a swap never lowers the pool's product, that a deposit
-  pays for its shares and a withdrawal is paid no more than its shares are worth, so nothing a user does
-  lowers what anyone else's share is worth.
+- **Proven arithmetic.** Lean checks that a swap never lowers the pool's product, that a deposit
+  pays for its shares and a withdrawal is paid no more than its shares are worth, so the amounts these steps
+  compute never lower what anyone else's share is worth.
 - **Small.** One sBPF program with no heap allocation.
 
 > **Unaudited.** This is new code. It is tested in Agave's own runtime (below) but has not been audited.
@@ -64,7 +64,7 @@ associated token accounts; the LP mint is an SPL Token mint whose only minter is
 
 ## What is proven
 
-Three layers, each checked by Lean's kernel, with no `sorry`.
+Three layers, with no `sorry`.
 
 **The program's own arithmetic** ([`LeanAmm/Verify.lean`](LeanAmm/Verify.lean)). Every amount the program
 moves and every count it writes comes from one of three functions in the program: `swapStep`,
@@ -92,7 +92,8 @@ words, listed as `_native.bv_decide.ax_*`).
 
 **The compiled bytes against the source** ([`AmmSpec/Amm/AmmFinal.lean`](AmmSpec/Amm/AmmFinal.lean), theorem
 `amm_refines_cpi`). On every run of the build's bytecode that finishes, the Lean source returns the same code
-and leaves the same account bytes, under three stated assumptions about calls to other programs. The proof was
+and leaves the same account bytes, for inputs laid out as Solana's loader lays them out, under three stated
+assumptions about calls to other programs. The proof was
 written by hand, with [Lean Solana Kit](https://github.com/MidTermDev/lean-solana-kit)'s description of sBPF.
 It is about one build: `make onchain PROGRAM=<address>` checks that a deployed program is that build, and
 `lake build AmmProofs.Deployed` checks the proofs.
