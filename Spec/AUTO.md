@@ -62,15 +62,31 @@ trusted.
 | templates/program (`lsk new`: Kit's checks, `parseStrict2`) | proven automatically (`lsk prove`) | 13 s |
 | CompilerRegression, Lending, DutchAuction, BondingCurve | not handled (below) | |
 
+## Inputs as the runtime lays them out
+
+`node scripts/proof-gen.mjs NAME MODULE NS laid_out` states `RefinesOn InputLaidOut` instead of `Refines`
+(Spec/Layout.lean): the first account is not a duplicate, every cursor of the account walk lies in the input region
+and every account's data is at most 10 MiB, as for every input the runtime serializes. At each exit `refine_auto`
+then derives, from the build's walk, that the instruction data lies past the first account's data (`ix_above`), and
+reads past writes the numbers keep apart see the memory before them (Spec/Far.lean, discharged by `omega`), in the
+build's facts and as the source runs. No program in `AUTO` needs it yet; CompilerRegression does (below).
+
 ## Not handled
 
-* **CompilerRegression**: the build loads instruction data after it has stored into the first account's data,
-  which is the source's order only if the two do not overlap. That holds for every input the runtime lays out,
-  but `Refines` quantifies over every memory: the statement needs a layout hypothesis (`RefinesOn`), which the
-  generator does not yet write. Beyond that: 32-bit arithmetic (`alu32`, `sext32` against `UInt32` operations)
-  and inline memset (8-byte stores against the source's byte loop), `sol_memcmp_` over stack buffers written in
-  different widths.
-* **CPI** (Lending, DutchAuction, BondingCurve: token transfers, PDA-signed): the build and the source build the
-  instruction and account infos in different stack buffers; the AMM's hand proof needed `CpiSeesContents` as a
-  hypothesis and a per-call refinement lemma (Spec/Amm). No automatic counterpart yet. They also have
-  `@[noinline]` handlers with many exits, which the stepper inlines.
+* **CompilerRegression** (`laid_out`): stepping reaches its 6 exits; the 5 refusals close in under 1 s each. The
+  success exit: with the layout facts the source evaluates in ~15 s to 12 paths (zero divisor or not, saturating
+  subtraction), with no test left that the build's facts do not settle. What is left is comparing the memories,
+  which as the tactic stands takes over 40 minutes and does not finish: the goal is ~500 kB (the walk's value put
+  back by `subst_vars`, the source's byte-by-byte `memset` of 40 + 32 + 20 bytes against the build's 8- and 4-byte
+  stores, `memcmpLoop` over 32 stack bytes written in different widths, the clock and sha256 buffers). Needed: keep
+  the walk's value a variable in the comparison, evaluate stack-only computations (`memcmpLoop` at constant
+  addresses) before comparing, a write-splitting normal form for constant stores (`writeU64 a c` as 8 byte writes),
+  the 32-bit lemmas in the tactic's simp sets (Spec/Alu32.lean has `sext32_and` and `add32`/`mul32` + `mov32` as
+  the source's widened `UInt32` sum and product; sub, div and mod still to write).
+* **CPI** (Lending, DutchAuction, BondingCurve; the AMM): the walk and `nextCursor` calls, `zeroWords`, key
+  comparisons and mulDiv128Slow are all summarized now: the stepper crosses the whole of DutchAuction (937
+  instructions, 258 exits, 7 min), 80 exits after a `sol_invoke_signed_c`. At those, the build and the source have
+  built the instruction and account infos in different stack buffers, and the handler's result is the same only if
+  it reads them by content: the AMM's hand proof assumes `CpiSeesContents` and proves a per-call lemma
+  (Spec/Amm/TransferRefines). The automatic counterpart (state the hypothesis with `RefinesOn`, recognise each
+  invoke site's buffers, rewrite the source's call to the build's by that lemma) is not written yet.

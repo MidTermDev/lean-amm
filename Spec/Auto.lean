@@ -4,6 +4,7 @@ import Spec.AutoMem
 import Spec.KeyEq
 import Spec.ZeroWords
 import Spec.SkipCall
+import Spec.Alu32
 import Spec.Layout
 import Spec.Far
 import Spec.RefinesOn
@@ -191,7 +192,7 @@ def libDefs : Array Name := #[``SolanaM.runEntry, ``SolanaM.pure, ``SolanaM.requ
   ``Input.parseStrict1, ``Input.parseStrict2, ``AccountView.requireNonDup, ``ABI.nonDupMarker, ``Kit.requireSigner,
   ``Kit.requireWritable, ``Kit.requireKey, ``Kit.requireOwner, ``Kit.requireDistinct]
 
-def libThms : Array Name := #[``pure_eq, ``zeroWords_apply, ``u8_toU64_gt, ``pubkeyEq_eq, ``Kit.MD.slow_eq, `Spec.slow_sp, ``solanaBind_apply, ``andThen_ok, ``andThen_err, ``UInt64.not_lt, ``UInt64.not_le,
+def libThms : Array Name := #[``pure_eq, ``zeroWords_apply, ``u8_toU64_gt, ``alu32_add, ``alu32_mul, ``pubkeyEq_eq, ``Kit.MD.slow_eq, `Spec.slow_sp, ``solanaBind_apply, ``andThen_ok, ``andThen_err, ``UInt64.not_lt, ``UInt64.not_le,
   ``UInt64.add_assoc, ``UInt64.add_comm, ``add_left_comm', ``fold_lits, ``sub_lit, ``UInt64.toNat_add,
   ``nextCursor_eq, ``skipAccounts_eq']
 
