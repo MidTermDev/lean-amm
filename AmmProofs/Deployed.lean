@@ -1,5 +1,5 @@
 import AmmProofs.Summary
-import Spec.Amm.AmmFinal
+import AmmSpec.Amm.AmmFinal
 
 /-!
 # The deployed bytes move exactly the right funds
@@ -15,7 +15,7 @@ constant, or the nonzero code of a failed call), so code 0 means the source succ
 source, `LeanAmm.entrypoint` and every function it calls (`NZ`, `nz_basic`).
 
 The hypotheses are those of the two theorems: the input's layout (`AmmIx`), the CPI handler's three properties
-(`Spec/Amm/AmmFinal.lean`), and the token and system programs' specs (`AmmProofs/Summary.lean`). A deployed program
+(`AmmSpec/Amm/AmmFinal.lean`), and the token and system programs' specs (`AmmProofs/Summary.lean`). A deployed program
 is covered when its bytes are this build's (`make onchain PROGRAM=<address>`).
 -/
 

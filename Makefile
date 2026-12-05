@@ -6,13 +6,14 @@
 #               source runs under Agave's runtime rules (RefineRuntime.lean); REFINE=refine for lean-svm's alone
 # make refine-ex IMAGE=…   the same for lean-svm's nine example programs, on the inputs its own tests give them
 # make proven   lean-svm's example programs built, and the kernel checks that the bytes of each one in
-#               PROVEN do what its Lean source says (Spec/: the semantics, Spec/Built: this build, Spec/Proofs)
+#               PROVEN do what its Lean source says (the kit's Spec/: the semantics; AmmSpec/Built: this build, AmmSpec/Proofs)
 # make autoproof   the same with no proof by hand: for each program in AUTO, scripts/proof-gen.mjs writes the theorem
-#               (Spec/Auto/<name>.lean) and refine_auto (Spec/Auto.lean) proves it; what it covers: Spec/AUTO.md
+#               (AmmSpec/Auto/<name>.lean) and refine_auto (Spec/Auto.lean) proves it; what it covers: Spec/AUTO.md
 # make spec-check IMAGE=…   the semantics those proofs use (Spec/Sbpf.lean) against leanClient's model, case by case
 # make web      the market page's bundle, web/app.js
 # make onchain PROGRAM=<address> [URL=…]   is that program this build, the one the proofs are about?
 # make verify-image   the image solana-verify builds it in (verify/Dockerfile)
+KIT ?= .lake/packages/lean-solana-kit
 LAKE ?= lake
 
 build/lean_amm.so: LeanAmm.lean LeanAmm/*.lean lakefile.toml lean-toolchain
@@ -65,8 +66,8 @@ proven:
 	$(LAKE) build Examples
 	mkdir -p build/lsvm/build
 	for p in $(PROVEN); do $(LAKE) exe lean-svm build Examples.$${p%%:*} Examples.$${p%%:*}.entrypoint \
-		-o build/lsvm/build/$${p##*:}.so > /dev/null && node scripts/spec-gen.mjs build/lsvm/build/$${p##*:}.so \
-		$${p##*:} > Spec/Built/$${p##*:}.lean; done
+		-o build/lsvm/build/$${p##*:}.so > /dev/null && node $(KIT)/scripts/spec-gen.mjs build/lsvm/build/$${p##*:}.so \
+		$${p##*:} > AmmSpec/Built/$${p##*:}.lean; done
 	$(LAKE) build Spec
 
 AUTO = Examples.Noop:noop Examples.Counter:counter Examples.HashCheck:hashcheck Examples.Vault:vault \
@@ -74,11 +75,11 @@ AUTO = Examples.Noop:noop Examples.Counter:counter Examples.HashCheck:hashcheck 
 	RefProgs.WalkTest:walktest
 autoproof:
 	$(LAKE) build Examples RefProgs
-	mkdir -p build/lsvm/build Spec/Auto
+	mkdir -p build/lsvm/build AmmSpec/Auto
 	for p in $(AUTO); do m=$${p%%:*}; n=$${p##*:}; $(LAKE) exe lean-svm build $$m $$m.entrypoint \
-		-o build/lsvm/build/$$n.so > /dev/null && node scripts/spec-gen.mjs build/lsvm/build/$$n.so $$n > Spec/Built/$$n.lean \
-		&& node scripts/proof-gen.mjs $$n $$m $$m > Spec/Auto/$$n.lean || exit 1; done
-	$(LAKE) build $(foreach p,$(AUTO),Spec.Auto.$(lastword $(subst :, ,$(p))))
+		-o build/lsvm/build/$$n.so > /dev/null && node $(KIT)/scripts/spec-gen.mjs build/lsvm/build/$$n.so $$n > AmmSpec/Built/$$n.lean \
+		&& BUILT_DIR=AmmSpec/Built node $(KIT)/scripts/proof-gen.mjs $$n $$m $$m > AmmSpec/Auto/$$n.lean || exit 1; done
+	$(LAKE) build $(foreach p,$(AUTO),AmmSpec.Auto.$(lastword $(subst :, ,$(p))))
 
 spec-check: refine-ex
 	$(LAKE) build spec-image

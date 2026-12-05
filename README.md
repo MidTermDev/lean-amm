@@ -206,21 +206,10 @@ await amm.send(connection, payer.publicKey, amm.depositTx(program, built.pool, p
 
 ## Write your own program in Lean
 
-The proven blocks this repository's proofs use are a Lake package of their own, [Kit](kit/README.md) (account
-checks, checked arithmetic, lamport moves, PDAs, token and system calls, each with a theorem). `bin/lsk` takes a new
-program from nothing to deployed and verified:
-
-```sh
-export PATH="$PWD/bin:$PATH"
-lsk new hello && cd hello     # a counter built from Kit, its proof, a LiteSVM test
-lsk build                     # proofs checked, build/hello.so compiled
-lsk test                      # run it in LiteSVM
-lsk prove                     # what the theorems rest on; the compiled bytes proven to refine the source
-lsk deploy                    # prints the deploy commands for a fresh wallet (runs nothing)
-lsk verify <PROGRAM>          # prints the Lean Verify steps for Solscan's verified mark (runs nothing)
-```
-
-[Getting started](docs/getting-started.md) walks through each step, and what `lsk prove` can and cannot prove yet.
+The proven blocks this repository's proofs use (account checks, checked arithmetic, lamport moves, PDAs, token and
+system calls, each with a theorem), the sBPF semantics and the automatic prover are their own package,
+[Lean Solana Kit](https://github.com/MidTermDev/lean-solana-kit). Its `lsk` takes a new program from nothing to
+deployed and verified; see its getting-started guide.
 
 ## Credits
 
