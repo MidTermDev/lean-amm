@@ -32,7 +32,9 @@ trusted.
    At a call into mulDiv128Slow: `slow_call`, a case split on Kit's copy of the source's result.
    At a branch that meets again: `halts_join` (one run past it; a cursor `if dup then … else …` becomes a
    variable). Any other branch: split on the jump's condition.
-3. At each exit: the source run on the same memory with the build's path facts — lazily (each definition unfolds
+3. At each exit: the source run on the same memory with the build's path facts (the account cursors kept as
+   variables: the facts `(if … = 255 then … else …) = c` first rewritten by the others, then used to rewrite the
+   source's own cursors as it computes them; failing that, the cursors put back) — lazily (each definition unfolds
    by a propositional rewrite only where the run has got to), splitting a test of the source the facts do not
    settle; then the memories compared from the input region up (`Agree`: scratch below it dropped on either side,
    the same write peeled off both), contradictory paths closed by `omega`.
@@ -42,11 +44,11 @@ trusted.
 | program | result | check time |
 |---|---|---|
 | lean-svm Noop | proven automatically | 1 s |
-| lean-svm Counter | proven automatically | 20 s |
-| lean-svm HashCheck (sha256, clock syscalls, stack buffers) | proven automatically | 3.5 s |
+| lean-svm Counter | proven automatically | 5 s |
+| lean-svm HashCheck (sha256, clock syscalls, stack buffers) | proven automatically | 3 s |
 | RefProgs.CallTest (internal call, scratch at different stack addresses) | proven automatically | 1 s |
 | RefProgs.MulDivTest (mulDiv128Slow call, 64-step division loop) | proven automatically | 2 s |
-| lean-svm Vault (three key comparisons, lamport transfer, log) | proven automatically | 23 min |
+| lean-svm Vault (three key comparisons, lamport transfer, log) | proven automatically | 6 s |
 | templates/program (`lsk new`: Kit's checks, `parseStrict2`) | proven automatically (`lsk prove`) | 13 s |
 | CompilerRegression, Lending, DutchAuction, BondingCurve | not handled (below) | |
 
