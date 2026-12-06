@@ -12,6 +12,7 @@
 # make spec-check IMAGE=…   the semantics those proofs use (Spec/Sbpf.lean) against leanClient's model, case by case
 # make web      the market page's bundle, web/app.js
 # make onchain PROGRAM=<address> [URL=…]   is that program this build, the one the proofs are about?
+# make built-words   are the words the bytecode proof is about (AmmSpec/Built/lean_amm.lean) this build's?
 # make verify-image   the image solana-verify builds it in (verify/Dockerfile)
 KIT ?= .lake/packages/lean-solana-kit
 LAKE ?= lake
@@ -40,6 +41,9 @@ refine: build/lean_amm.so
 onchain: build/lean_amm.so
 	$(LAKE) build
 	scripts/onchain.sh $(PROGRAM) $(or $(URL),mainnet-beta)
+
+built-words: build/lean_amm.so
+	KIT=$(KIT) scripts/built-words.sh
 
 verify-image:
 	docker build -t lean-amm-verify verify
@@ -87,4 +91,4 @@ spec-check: refine-ex
 	RUNNER=spec-image scripts/refine-ex.sh build/lsvm/mutated $(IMAGE)
 	REFINE=spec-image scripts/refine.sh build/refine/cases $(IMAGE)
 
-.PHONY: test proofs refine refine-ex onchain verify-image web proven autoproof spec-check
+.PHONY: test proofs refine refine-ex onchain built-words verify-image web proven autoproof spec-check

@@ -181,7 +181,9 @@ The build is reproducible: `make` from this commit gives `build/lean_amm.so` wit
 program, `make onchain PROGRAM=<address>`: it builds from this commit (checking the theorems in `LeanAmm/`, the
 formulas and the arithmetic), dumps what runs at that address, and compares the two byte for byte (a program's
 account can be larger than its code; the rest must be zeros). It does not check the bytecode proof:
-`lake build AmmProofs.Deployed` does.
+`lake build AmmProofs.Deployed` does. `make built-words` checks that the instruction words that proof is about
+(`AmmSpec/Built/lean_amm.lean`) are this build's: the kit's `spec-gen` decodes the build again and the two are
+compared (a script's check, not the kernel's).
 
 The same check is published the way Solana explorers read it: [solana-verify](https://github.com/solana-foundation/solana-verifiable-build),
 behind the "verified" mark on Solscan and the Solana Explorer, builds a program from its repository in a
