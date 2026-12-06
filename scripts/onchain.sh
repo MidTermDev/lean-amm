@@ -1,7 +1,8 @@
 #!/bin/sh
 # Does the program at this address run the code the proofs are about? Compares what runs on chain with
-# build/lean_amm.so, which `make` builds from this commit only once every proof has passed Lean's checks:
-# the build's bytes, then only zeros (a program's account can be larger than its code).
+# build/lean_amm.so, which `make` builds from this commit after `lake build` has checked the theorems in
+# LeanAmm/ (the arithmetic); the bytecode proof is checked separately (`lake build AmmProofs.Deployed`).
+# Expected on chain: the build's bytes, then only zeros (a program's account can be larger than its code).
 #   scripts/onchain.sh <PROGRAM> [URL]      (SOLANA=path/to/solana if it is not on PATH)
 set -eu
 P=${1:?usage: scripts/onchain.sh <PROGRAM> [URL]}

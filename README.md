@@ -174,12 +174,14 @@ Standard wallet: Phantom, Solflare, Backpack, ...). Five views: Swap, Stake, Lau
   symbol or mint address, lists your own tokens with their value, and marks what Jupiter has not verified,
   Token-2022 tokens and freezable ones. Every token shows the start of its mint, so that one of the many
   fake "USDC"s cannot pass for the real one; a short list of mints (SOL, USDC, USDT, LEAN, ...) goes by name.
-- **Opening a pool**: two token buttons, the four fees, and the first deposit, checked before anything is
-  sent: a token the program would refuse (a transfer fee, a hook, a permanent delegate, ...) is named with
+- **Opening a pool**: two token buttons and the first deposit (pools opened from the page have no swap
+  fee), checked before anything is sent: a token the program would refuse (a transfer fee, a hook, a permanent delegate, ...) is named with
   the reason; a pool of the pair that already exists is offered instead; and the opening price is compared
   with the market's, with a warning past 2% and a button that sets the second amount to the market price,
   since a pool opened off the market price is traded back to it at its depositor's expense. Two
   transactions, shown as two steps; if the second is not signed, it can be made later.
+- **Stake**: SOL for lSOL, a standard SPL stake pool (not Lean code) delegated to the Lean validator; it
+  earns rewards only in epochs the validator votes in.
 - **Pools**: every pool with its liquidity in dollars, price and reserves, your share of each, and
   deposit and withdraw in place; SOL is wrapped and unwrapped for you. Settings: priority fee, RPC endpoint.
 
