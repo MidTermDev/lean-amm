@@ -27,8 +27,8 @@ without its checks of where the call's structures lie, which abort the transacti
 `set_data_length` refuses an account above 10 MiB (`CpiLen.lean`); neither token program resizes an account in
 `TransferChecked` (`DepLemmas.lean`). This is argued from Agave's code, not proven: Agave has no formal semantics.
 `AmmProofs/Handler.lean` proves that one model handler, which answers the AMM's calls as the System and token
-programs do in their common case, has all three, so the assumptions are consistent and admit successful
-instructions. The handler is also a fixed function of the memory and the invocation; Agave's state outside the
+programs do in their common case, has all three, so the assumptions are consistent and do not rule out the
+calls the AMM's instructions need succeeding. The handler is also a fixed function of the memory and the invocation; Agave's state outside the
 caller's memory (the transaction's accounts as the runtime holds them) is the same for the two runs compared, which
 make the same calls in the same order.
 

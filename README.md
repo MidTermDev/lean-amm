@@ -111,8 +111,8 @@ This holds provided the runtime's handling of calls to other programs has three 
 That Solana's runtime (Agave) has them is argued from its code, not proven; for the first, the runtime meant is
 Agave without its checks of where the call's structures lie, which abort the transaction when they fail.
 [`AmmProofs/Handler.lean`](AmmProofs/Handler.lean) proves that a model runtime, which answers the AMM's calls as
-the System and token programs do in their common case, has all three: they are consistent and admit successful
-instructions. The proof was written by hand; lean-svm's compiler is not trusted. `lake build AmmProofs.Deployed`
+the System and token programs do in their common case, has all three: they are consistent and do not rule out
+the calls the AMM's instructions need succeeding. The proof was written by hand; lean-svm's compiler is not trusted. `lake build AmmProofs.Deployed`
 checks it (about 8 minutes and 14 GB of memory).
 
 Not covered by these theorems:

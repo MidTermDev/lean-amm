@@ -5,8 +5,8 @@ import AmmProofs.Deployed
 
 `ammH_all`: the handler `ammH` has the three properties `Spec.Amm.amm_refines_cpi` assumes (`CpiSeesContents`,
 `CpiLensBounded`, `CpiKeepsLens`) and the five token and System specs `AmmProofs.Deployed.bytecode_ok` adds. So the
-assumptions are consistent, and they admit a runtime under which the AMM's instructions succeed: `ammH` answers the
-calls the AMM makes as the System and SPL Token programs do when they succeed.
+assumptions are consistent, and they admit a runtime under which the calls the AMM makes succeed: `ammH` answers
+them as the System and SPL Token programs do when they succeed.
 
 * System `Allocate` of 0 bytes (data `[8, 0, 0, 0]` and a zero space): succeeds and changes nothing;
 * SPL Token or Token-2022 `TransferChecked` (12), `MintTo` (7), `Burn` (8): checks what the token program checks of
