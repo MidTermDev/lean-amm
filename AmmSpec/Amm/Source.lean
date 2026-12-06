@@ -21,7 +21,9 @@ def ixAt (env : SvmState) : UInt64 := skipV env 0x400000008 (env.readU64 0x40000
 def InInput (a : UInt64) : Prop := inputStart.toNat ≤ a.toNat ∧ a.toNat + 2 ^ 24 < 2 ^ 64
 
 /-- The first eleven accounts from `a0`, walked as lean-svm walks them, lie in the input region, each with at most
-10 MiB of data (Solana's limit). -/
+10 MiB of data (Solana's limit). The bound is asked at a duplicate entry too, where the word
+read is the next entry's: inputs with a duplicate before an account holding over 10 MiB of lamports are left out
+(AmmFinal.lean). -/
 def SwapAccts (s : SvmState) (a0 : UInt64) : Prop :=
   ∀ k ≤ 10, InInput (skipV s a0 k) ∧ (s.readU64 (skipV s a0 k + 80)).toNat ≤ 10485760
 

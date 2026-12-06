@@ -15,7 +15,9 @@ open LeanSVM
 local notation "is" => Built.lean_amm.insns
 
 /-- The first `n + 1` accounts from `a0`, walked as lean-svm walks them, lie in the input region, each with at most
-10 MiB of data (Solana's limit). -/
+10 MiB of data (Solana's limit). The bound is asked at a duplicate entry too, where the word
+read is the next entry's: inputs with a duplicate before an account holding over 10 MiB of lamports are left out
+(AmmFinal.lean). -/
 def AcctsN' (s : SvmState) (a0 : UInt64) (n : Nat) : Prop :=
   ∀ k ≤ n, InInput (skipV s a0 k) ∧ (s.readU64 (skipV s a0 k + 80)).toNat ≤ 10485760
 

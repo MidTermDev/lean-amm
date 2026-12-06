@@ -2,11 +2,16 @@ import AmmProofs.Liquidity
 import AmmProofs.Extensions
 
 /-!
-# Opening a pool on the live AMM, proven
+# Opening a pool on the live AMM
 
 Of `LeanAmm.openCore`, `openPool` and `openCurve` themselves. The checks they make of the accounts given
 (`checkSystemProg`, `checkVault`, `checkLpMint`) are read-only and give the facts they check; the authority is
 shown to be the pool's own address by the zero-byte `Allocate` it signs for (`Kit.systemAllocateSigned_ok`).
+
+**As stated, the final theorems do not yet prove this.** `openPool_ok` and `openCurve_ok` pick the accounts
+with `∃` and then say `…Layout → …Done`; accounts that break the layout make that true whatever the outcome. The
+proofs do name the accounts the instruction walked; restating the theorems with those accounts (`∀`, tied to the
+walk) is open work (`AmmProofs/Summary.lean`).
 -/
 
 namespace AmmProofs

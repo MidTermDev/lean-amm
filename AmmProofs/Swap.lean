@@ -1,7 +1,7 @@
 import AmmProofs.Extensions
 
 /-!
-# A swap on the live AMM: fund safety, proven
+# A swap on the live AMM: fund safety
 
 `swap_ok` is about `LeanAmm.swap`, the very definition `build/lean_amm.so` is compiled from (this file
 changes nothing in `LeanAmm/`; the build's sha256 is unchanged). For a successful swap, it names the accounts
@@ -28,6 +28,11 @@ that the pool's two mints are such mints (`MintOk`, as `checkMint` checked when 
 `AgaveSigners` for the authority part; the layout (accounts above the
 stack and 10,336 bytes apart in order, as the loader lays them out; the token accounts' data within 10 MiB).
 `entrypoint_swap` lifts it to the program's entrypoint.
+
+**As stated, the final theorems do not yet prove this.** `swap_ok` and `entrypoint_swap` pick the accounts
+with `∃` and then say `…Layout → …Done`; accounts that break the layout make that true whatever the outcome. The
+proofs do name the accounts the instruction walked; restating the theorems with those accounts (`∀`, tied to the
+walk) is open work (`AmmProofs/Summary.lean`).
 -/
 
 namespace AmmProofs

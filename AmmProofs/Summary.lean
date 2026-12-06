@@ -11,8 +11,17 @@ instruction words. The proofs say something of a deployed program only when its 
 matched mainnet's `AMXwyCL9aEBrbEWdMEi1ro89VCwPhNrQPdeRkGCf9n8E`, whose verified build is at commit 99d1f2d; an
 upgrade changes that, so re-run it.) For every run of it that
 succeeds, from any machine state `s` to `s'`: the input was parsed without changing anything, the instruction
-byte was 0 (open a pool), 1 (deposit), 2 (swap), 3 (withdraw) or 4 (open a curve), and, given where the loader
-put the accounts, what that instruction did is exactly its `…Done` property:
+byte was 0 (open a pool), 1 (deposit), 2 (swap), 3 (withdraw) or 4 (open a curve), and each instruction was meant
+to satisfy its `…Done` property.
+
+**What is not yet proven.** As stated, the `…Done` theorems (`entrypoint_ok` and the `swap_ok`, `deposit_ok`,
+`withdraw_ok`, `openPool_ok`, `openCurve_ok` it is built from) hold of every outcome: they pick the accounts with
+`∃` and then say `…Layout → …Done`, and accounts that break the layout make that true whatever `s'` is. So the
+bullets below say what they are meant to prove, not what is proven of a whole instruction. What each step function
+computes (`LeanAmm/Verify.lean`: a swap's new reserves never have a lower product, a deposit pays for its shares, a
+withdrawal is paid no more than its shares are worth) is proven; that each whole instruction moves exactly those
+amounts between the right accounts is tested, not proven. Restating these theorems over the accounts the input
+walk gives (`∀`, tied to the walk from `0x400000008`) is open work.
 
 * `OpenDone`: the pool records exactly the accounts given; its vaults are of their mints, owned by its authority,
   empty; the authority is the pool's own address; nothing else changes but the record and the stack.
@@ -30,7 +39,10 @@ and a bounded stretch of stack.
 ## The assumptions, in plain words
 
 **What the other programs do.** lean-svm hands every call to another program to a handler about which nothing is
-known; these hypotheses say what the handler does, as Agave and the real programs do:
+known; these hypotheses say what the handler does, in the common case of what Agave and the real programs do (a
+handler meeting one refuses what it does not describe; the real SPL Token also accepts transfers signed by a
+delegate and from an account to itself, and moves lamports for native accounts, so it does not meet
+`TransferCheckedSpecFor` as stated):
 
 * `TransferCheckedSpecFor MintHarmless` (for SPL Token and for Token-2022): a token transfer that succeeds, of a
   mint that is a plain 82-byte mint or a Token-2022 mint whose extensions are all in `LeanAmm.harmless`'s
@@ -68,8 +80,10 @@ account once, with its signer flag, and marks later occurrences as duplicates.
 
 **Not covered.** Runs that fail (the runtime discards them); the code of the token and system programs and of the
 runtime itself (assumed through the hypotheses above). lean-svm's compiler is not trusted: `Spec.Amm.amm_refines_cpi`
-relates the build's bytes to this source, and `AmmProofs.Deployed.bytecode_ok` joins the two, so that a run of the
-build that finishes with code 0 moves exactly the funds `EntrypointDone` says.
+relates the build's bytes to this source, on the inputs `AmmIx` lists and under three assumptions about how the
+runtime handles calls (`AmmSpec/Amm/AmmFinal.lean`), and `AmmProofs.Deployed.bytecode_succeeds` concludes that a run
+of the build that exits with 0 is a successful run of the source with the same account bytes. `bytecode_ok` adds
+`EntrypointDone`, which as stated says nothing about funds (above).
 
 Every theorem here rests on Lean's three standard axioms only (`propext`, `Classical.choice`, `Quot.sound`).
 -/
@@ -102,9 +116,11 @@ theorem entrypoint_op {input : Ptr} {s s' : SvmState} {u : Unit} (h : entrypoint
           · rename_i e; simp at e; subst e; decide
           · cases h5
 
-/-- What a successful run of `entrypoint input` from `s` to `s'` did: it parsed its input without changing anything,
-its instruction byte is 0 (open a pool), 1 (deposit), 2 (swap), 3 (withdraw) or 4 (open a curve), and, given
-where the loader put its accounts, that instruction did exactly what its `…Done` property says. -/
+/-- What a successful run of `entrypoint input` from `s` to `s'` was meant to have done: it parsed its input without
+changing anything, its instruction byte is 0 (open a pool), 1 (deposit), 2 (swap), 3 (withdraw) or 4 (open a
+curve), and, for some accounts, if they lie as the loader puts accounts, that instruction did what its `…Done`
+property says. Accounts that do not lie so make the last part true whatever `s'` is: as stated, it says nothing of
+the outcome (see the module doc). -/
 def EntrypointDone (input : Ptr) (s s' : SvmState) : Prop :=
   ∃ n a0 ix progId, Input.parseIxOnly input s = .ok (n, a0, ix, progId) s ∧
     ((s.readU8 ix.ptr = 0 ∧
@@ -139,8 +155,8 @@ def EntrypointDone (input : Ptr) (s s' : SvmState) : Prop :=
 
 /-- **Every successful run of the AMM's source (`LeanAmm.entrypoint`).** Under the handler specs (see the module doc), the run parsed its
 input without changing anything, and its instruction is an opening, a deposit, a swap, a withdrawal or a curve
-opening, which did exactly what its `…Done` property says, given where the loader put its accounts
-(`EntrypointDone`). -/
+opening (`EntrypointDone`). As stated, `EntrypointDone`'s `…Done` part holds of every outcome (the accounts are
+chosen by `∃`: see the module doc), so it does not yet say what the instruction did. -/
 theorem entrypoint_ok {input : Ptr} {s s' : SvmState} {u : Unit}
     (hT1 : TransferCheckedSpecFor MintHarmless s.cpiHandler tokenProgramKey)
     (hT2 : TransferCheckedSpecFor MintHarmless s.cpiHandler token2022Key)

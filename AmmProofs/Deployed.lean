@@ -2,21 +2,26 @@ import AmmProofs.Summary
 import AmmSpec.Amm.AmmFinal
 
 /-!
-# The deployed bytes move exactly the right funds
+# A run of the deployed bytes that exits with 0 is a successful run of the source
 
-`bytecode_ok` joins the two halves of the AMM's proof. `Spec.Amm.amm_refines_cpi` says that a run of the build's
-instruction words (`Spec.Built.lean_amm`, from `build/lean_amm.so`, sha256 `c4f6e7e8…cfb48a`) that finishes returns
-the source's code and leaves the input region (the accounts) as the source does; `entrypoint_ok` says what every
-successful run of the source does (`EntrypointDone`). So: a run of the build that finishes with code 0 leaves the
-accounts exactly as a source run that satisfies `EntrypointDone` leaves them.
+`bytecode_succeeds` joins `Spec.Amm.amm_refines_cpi` with `nz_entry`: a run of the build's instruction words
+(`Spec.Built.lean_amm`, from `build/lean_amm.so`, sha256 `c4f6e7e8…cfb48a`) that exits with 0 corresponds to a run of
+`LeanAmm.entrypoint` that succeeds and leaves every byte from `inputStart` up as the build did. Its assumptions are
+`amm_refines_cpi`'s: the input is one `AmmIx` lists, and the runtime's handling of calls has the three properties
+stated in `AmmSpec/Amm/AmmFinal.lean`. It assumes nothing about what the called programs do.
 
-Joining needs one more fact, `nz_entry`: the source never fails with code 0 (every error it raises is a nonzero
-constant, or the nonzero code of a failed call), so code 0 means the source succeeded. Proven here by walking the
-source, `LeanAmm.entrypoint` and every function it calls (`NZ`, `nz_basic`).
+`nz_entry`: the source never fails with code 0 (every error it raises is a nonzero constant, or the nonzero code of
+a failed call), so code 0 means the source succeeded. Proven here by walking the source, `LeanAmm.entrypoint` and
+every function it calls (`NZ`, `nz_basic`).
 
-The hypotheses are those of the two theorems: the input's layout (`AmmIx`), the CPI handler's three properties
-(`AmmSpec/Amm/AmmFinal.lean`), and the token and system programs' specs (`AmmProofs/Summary.lean`). A deployed program
-is covered when its bytes are this build's (`make onchain PROGRAM=<address>`).
+`bytecode_ok` adds `entrypoint_ok`'s conclusion, `EntrypointDone`, under the token and System programs' specs
+(`AmmProofs/Summary.lean`). It does not yet say which funds move: `EntrypointDone` picks the accounts with `∃`, and
+accounts that break the layout make each `…Layout → …Done` true, so as written it holds of every final state.
+Restating the `…Done` theorems over the accounts the input walk gives is open work. Its token spec
+(`Kit.TransferCheckedSpecFor`) is also not met by the real SPL Token program, which accepts transfers signed by a
+delegate and from an account to itself, and moves lamports for native accounts (the kit's Kit/Token.lean).
+
+A deployed program is covered when its bytes are this build's (`make onchain PROGRAM=<address>`).
 -/
 
 namespace AmmProofs.Deployed
@@ -213,12 +218,31 @@ theorem nz_swap (a : AccountView) (p i : Ptr) (l : UInt64) : NZ (LeanAmm.swap a 
 theorem nz_entry (input : Ptr) : NZ (LeanAmm.entrypoint input) := by unfold LeanAmm.entrypoint; nz_basic
 
 
+open Spec Spec.Amm in
+/-- **A run of the build that exits with 0 is a successful run of the source with the same account bytes.** For an
+input `AmmIx` lists and a handler with `amm_refines_cpi`'s three properties, a run of `build/lean_amm.so`'s
+instructions that exits with 0 corresponds to a run of `LeanAmm.entrypoint` that succeeds and leaves every byte from
+`inputStart` up as the build did. -/
+theorem bytecode_succeeds {env env' : SvmState} {fuel : Nat}
+    (hl : Loaded Built.lean_amm env) (hix : AmmIx env)
+    (hH : CpiSeesContents env.cpiHandler) (hL : CpiLensBounded env.cpiHandler) (hK : CpiKeepsLens env.cpiHandler)
+    (hrun : run Built.lean_amm fuel (start Built.lean_amm env) = some (.exit 0 env')) :
+    ∃ s', LeanAmm.entrypoint inputStart env = .ok () s' ∧ (∀ a, a ≥ inputStart → s'.mem a = env'.mem a) := by
+  obtain ⟨hc, hm⟩ := amm_refines_cpi env env' fuel 0 hl ⟨hix, hH, hL, hK⟩ hrun
+  unfold SolanaM.runEntry at hc hm
+  generalize hr : LeanAmm.entrypoint inputStart env = r at hc hm
+  cases r with
+  | ok u s' =>
+    cases u
+    exact ⟨s', rfl, hm⟩
+  | err c s' =>
+    exact absurd hc (nz_def.mp (nz_entry inputStart) env c s' hr)
+
 open Spec Spec.Amm Kit LeanSVM.CPI in
-/-- **A run of the build that finishes with code 0 moves exactly the funds `EntrypointDone` says.** For an input
-with a valid layout and a handler meeting both theorems' hypotheses, a run of `build/lean_amm.so`'s instructions
-that exits with 0 leaves the input region (every account's bytes) as a successful run of `LeanAmm.entrypoint`
-does, and that run satisfies `EntrypointDone`: exactly the transfers, mints, burns and pool records of its
-instruction's `…Done` property, nothing else in the accounts. -/
+/-- **A run of the build that exits with 0 is a successful run of the source with the same account bytes**
+(`bytecode_succeeds`), **and that run satisfies `EntrypointDone`**. As written, `EntrypointDone` holds of every final
+state (it picks the accounts with `∃`: see the module doc), so this says no more about funds than
+`bytecode_succeeds`; and its token specs are not met by the real SPL Token program in every case. -/
 theorem bytecode_ok {env env' : SvmState} {fuel : Nat}
     (hl : Loaded Built.lean_amm env) (hix : AmmIx env)
     (hH : CpiSeesContents env.cpiHandler) (hL : CpiLensBounded env.cpiHandler) (hK : CpiKeepsLens env.cpiHandler)
@@ -229,14 +253,7 @@ theorem bytecode_ok {env env' : SvmState} {fuel : Nat}
     (hrun : run Built.lean_amm fuel (start Built.lean_amm env) = some (.exit 0 env')) :
     ∃ s', LeanAmm.entrypoint inputStart env = .ok () s' ∧ (∀ a, a ≥ inputStart → s'.mem a = env'.mem a) ∧
       EntrypointDone inputStart env s' := by
-  obtain ⟨hc, hm⟩ := amm_refines_cpi env env' fuel 0 hl ⟨hix, hH, hL, hK⟩ hrun
-  unfold SolanaM.runEntry at hc hm
-  generalize hr : LeanAmm.entrypoint inputStart env = r at hc hm
-  cases r with
-  | ok u s' =>
-    cases u
-    exact ⟨s', rfl, hm, entrypoint_ok hT1 hT2 hM hB hA0 hr⟩
-  | err c s' =>
-    exact absurd hc (nz_def.mp (nz_entry inputStart) env c s' hr)
+  obtain ⟨s', hr, hm⟩ := bytecode_succeeds hl hix hH hL hK hrun
+  exact ⟨s', hr, hm, entrypoint_ok hT1 hT2 hM hB hA0 hr⟩
 
 end AmmProofs.Deployed

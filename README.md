@@ -5,12 +5,17 @@ A constant-product market (x · y = k) on Solana, **written in Lean 4** and comp
 
 - **0% platform fee.** Each pool's fee (0.01%, 0.05%, 0.3% or 1%, chosen when it opens) goes entirely to
   the people who provide its liquidity. Neither the program nor the page takes anything.
-- **No admin.** No key can change a pool, pause it, take a fee from it or take from it. Anyone can open a
-  pool for any two SPL Token or Token-2022 tokens.
-- **Proven arithmetic.** Lean's kernel checks that a swap never lowers the pool's product, that a deposit
-  pays for its shares and a withdrawal is paid no more than its shares are worth, so nothing a user does
-  lowers what anyone else's share is worth.
-- **Small.** The program is 19 KB of sBPF with no heap allocation; a swap costs about 4,300 compute units
+- **No admin instruction.** No instruction lets any key change a pool, pause it, take a fee from it or take
+  from it. The program itself can be upgraded by its deployer; the build on chain is verified against this
+  repository. Anyone can open a pool for any two SPL Token or Token-2022 tokens.
+- **Proven arithmetic.** Lean's kernel checks the formulas and the functions a swap, a later deposit and a
+  withdrawal compute their amounts with: a swap's new reserves never have a lower product, a deposit pays for
+  its shares (rounded up), a withdrawal is paid no more than its shares are worth (rounded down). That each
+  whole instruction moves exactly those amounts between the right accounts is tested, not yet proven.
+- **Compiled program proven against its source.** On every run that finishes, the deployed bytes return what
+  the Lean source returns and leave the same account bytes, for the inputs and under the three assumptions
+  about calls to other programs stated [below](#what-is-proven).
+- **Small.** The program is 22 KB of sBPF with no heap allocation; a swap costs about 4,300 compute units
   between two SPL tokens (most of it the token program's).
 
 > **Unaudited.** This is new code. It is tested in Agave's own runtime (below) but has not been audited.
@@ -46,11 +51,12 @@ associated token accounts; the LP mint is an SPL Token mint whose only minter is
 
 ## What is proven
 
-Two layers, both checked by Lean's kernel, with no `sorry`.
+Three layers, each checked by Lean's kernel, with no `sorry`. None of this is an audit.
 
-**The program's own arithmetic** ([`LeanAmm/Verify.lean`](LeanAmm/Verify.lean)). Every amount the program
-moves and every count it writes comes from one of three functions in the program: `swapStep`,
-`depositStep`, `withdrawStep`. The theorems are about those functions themselves, as lean-svm runs them
+**The program's own arithmetic** ([`LeanAmm/Verify.lean`](LeanAmm/Verify.lean)). The amounts a swap, a
+later deposit and a withdrawal move come from three functions in the program: `swapStep`, `depositStep`,
+`withdrawStep`. The first deposit's shares come from `firstShares`, and a launch takes the amount its creator
+names. The theorems are about those functions themselves, as lean-svm runs them
 (its `SolanaM` monad over its machine state), using lean-svm's proven specification of its 128-bit
 multiply-and-divide. Whenever one succeeds:
 
@@ -72,9 +78,49 @@ multiply-and-divide lemmas, some of which lean-svm proved with `bv_decide`: a SA
 Lean checks by running compiled code rather than in the kernel alone (21 to 23 bit-level facts about 64-bit
 words, listed as `_native.bv_decide.ax_*`).
 
-**Not proven, and tested instead:** the account checks (which accounts an instruction accepts), the token
-transfers (the SPL Token and Token-2022 programs are trusted), and the compilation to sBPF (lean-svm
-validates its own translation). The tests below cover them, attacks included. None of this is an audit.
+**The compiled program against its Lean source** ([`AmmSpec/Amm/AmmFinal.lean`](AmmSpec/Amm/AmmFinal.lean),
+`amm_refines_cpi`; [`AmmProofs/Deployed.lean`](AmmProofs/Deployed.lean), `bytecode_succeeds`). Take the
+instruction words of `build/lean_amm.so` (SHA-256 `c4f6e7e8…cfb48a`, the build mainnet's
+`AMXwyCL9aEBrbEWdMEi1ro89VCwPhNrQPdeRkGCf9n8E` ran on 2026-12-05; `make onchain` checks a deployment) and run them under
+[Lean Solana Kit](https://github.com/MidTermDev/lean-solana-kit)'s Lean semantics of sBPF v3, on an input of one of
+the shapes the theorem lists (`AmmIx`). Every run that finishes returns the same exit code and leaves the same
+account bytes as the Lean source, `LeanAmm.entrypoint`; a run that exits with 0 is a successful run of the source.
+This holds provided the runtime's handling of calls to other programs has three properties:
+
+1. a call's outcome depends only on what the call contains and on the accounts' bytes, not on where in its own
+   memory the caller kept the call's structures (`CpiSeesContents`);
+2. a successful call never leaves a writable account above 10 MiB of data (`CpiLensBounded`);
+3. a token transfer changes no account's size (`CpiKeepsLens`).
+
+That Solana's runtime (Agave) has them is argued from its code, not proven; for the first, the runtime meant is
+Agave without its checks of where the call's structures lie, which abort the transaction when they fail.
+[`AmmProofs/Handler.lean`](AmmProofs/Handler.lean) proves that a model runtime, which answers the AMM's calls as
+the System and token programs do in their common case, has all three: they are consistent and admit successful
+instructions. The proof was written by hand; lean-svm's compiler is not trusted. `lake build AmmProofs.Deployed`
+checks it (about 8 minutes and 14 GB of memory).
+
+Not covered by these theorems:
+
+- inputs outside the listed shapes, which are not every valid input: an input in which a duplicate account entry is
+  followed by an account holding more than 0.0105 SOL is left out. On mainnet that excludes most curve openings,
+  and deposits, withdrawals and openings with mint A on SPL Token and mint B on Token-2022 (AmmFinal.lean says
+  why). Valid swaps are covered;
+- runs that fail or run out of compute (the semantics has no compute meter and no memory faults), and whether
+  the program succeeds whenever the source would;
+- what the called token and System programs do;
+- whether the kit's Lean semantics of sBPF match Agave: that is tested, not proven;
+- what each whole instruction does with funds. `AmmProofs/` states it (`EntrypointDone`, `bytecode_ok`), but as
+  written those statements hold of every outcome (the accounts are chosen by `∃`), so it is tested, not proven.
+
+**Correction (December 2026).** Until lean-solana-kit v0.2.0 the first assumption was stated too strongly for any
+runtime that hands memory back to meet. Every successful instruction calls the token or System program, so for runs
+with a call the bytecode theorem said nothing. Kit v0.2.0 restates the assumption, and these proofs check against it
+with no proof changed; the program is unchanged. The kit's
+[CHANGELOG](https://github.com/MidTermDev/lean-solana-kit/blob/main/CHANGELOG.md) has the details.
+
+**Not proven, and tested instead:** what each whole instruction does with accounts (which accounts it accepts,
+what it moves between them) and the token programs themselves (SPL Token and Token-2022 are trusted). The tests
+below cover them, attacks included.
 
 ## Tests
 
@@ -115,10 +161,11 @@ deploys (about 0.14 SOL of rent), and points the page at it. The wallet that dep
 authority; `solana program set-upgrade-authority <PROGRAM> --final` makes the program immutable.
 
 The build is reproducible: `make` from this commit gives `build/lean_amm.so` with SHA-256
-`ca94dc0ff035bd6f987c7cc7c7e279d08c4cf402e8448e0ff82909cd79bf0027` (19,408 bytes). To check a deployed
-program, `make onchain PROGRAM=<address>`: it builds from this commit (which checks every proof), dumps
-what runs at that address, and compares the two byte for byte (a program's account can be larger than its
-code; the rest must be zeros).
+`c4f6e7e839035d6678a063f2bd9044472736e1db6e0ce46c183dd3bae0cfb48a` (22,408 bytes). To check a deployed
+program, `make onchain PROGRAM=<address>`: it builds from this commit (checking the theorems in `LeanAmm/`, the
+formulas and the arithmetic), dumps what runs at that address, and compares the two byte for byte (a program's
+account can be larger than its code; the rest must be zeros). It does not check the bytecode proof:
+`lake build AmmProofs.Deployed` does.
 
 The same check is published the way Solana explorers read it: [solana-verify](https://github.com/Ellipsis-Labs/solana-verifiable-build),
 behind the "verified" mark on Solscan and the Solana Explorer, builds a program from its repository in a

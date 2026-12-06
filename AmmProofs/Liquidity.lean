@@ -1,7 +1,7 @@
 import AmmProofs.Swap
 
 /-!
-# Deposits and withdrawals on the live AMM: fund safety, proven
+# Deposits and withdrawals on the live AMM: fund safety
 
 Of `LeanAmm.deposit` and `LeanAmm.withdraw` themselves (nothing in `LeanAmm/` changes). Both begin with
 `liquidityAccounts`, which walks fourteen accounts and checks them; `liquidityAccounts_ok` says what a success
@@ -9,6 +9,11 @@ of it means. `deposit_ok` and `withdraw_ok` then say, given where the loader put
 under the token programs' specs (`TransferCheckedSpecFor MintHarmless` for SPL Token and Token-2022, `MintToSpec`
 and `BurnSpec` for the LP token, which is an SPL Token mint) and given that the pool's mints are harmless
 (`MintOk`), what the instruction did, in the style of `swap_ok`.
+
+**As stated, the final theorems do not yet prove this.** `deposit_ok` and `withdraw_ok` pick the accounts
+with `∃` and then say `…Layout → …Done`; accounts that break the layout make that true whatever the outcome. The
+proofs do name the accounts the instruction walked; restating the theorems with those accounts (`∀`, tied to the
+walk) is open work (`AmmProofs/Summary.lean`).
 -/
 
 namespace AmmProofs
