@@ -513,9 +513,12 @@ function send(res, status, body, type = "application/json", cache = "no-store") 
 const server = http.createServer(async (req, res) => {
   cors(req, res);
   if (req.method === "OPTIONS") return send(res, 204, "");
-  const url = new URL(req.url, "http://x");
   const ip = clientIp(req);
   try {
+    // a request target the URL parser refuses (`//[`, `http://[`) is answered, not thrown: a throw here
+    // ended the process
+    let url;
+    try { url = new URL(req.url, "http://x"); } catch { return send(res, 400, { error: "bad request" }); }
     if (url.pathname === "/health") return send(res, 200, { ok: true, program: PROGRAM, upstream: UPSTREAM.includes("helius") ? "helius" : "public", indexedThrough: Math.floor(indexedAt / 1000), transactions: swaps.size });
     if (url.pathname === "/pools" && req.method === "GET") return send(res, 200, await poolsBody(), "application/json", "public, max-age=5");
     if (url.pathname === "/tokens" && req.method === "GET") {
@@ -528,6 +531,7 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, await tokenInfo(mints), "application/json", "public, max-age=30");
     }
     if (url.pathname === "/volume" && req.method === "GET") {
+      if (tooMany(ip, false)) return send(res, 429, { error: "too many requests" });
       const start = Number(url.searchParams.get("start")), end = Number(url.searchParams.get("end"));
       if (!(start > 0 && end > start)) return send(res, 400, { error: "start and end: unix seconds" });
       keepIndexing();
@@ -550,12 +554,14 @@ const server = http.createServer(async (req, res) => {
     }
     const mm = /^\/m\/([0-9a-f]{16})\.(json|png|jpg|webp|gif)$/.exec(url.pathname);
     if (mm && req.method === "GET") {
+      if (tooMany(ip, false)) return send(res, 429, { error: "too many requests" });
       const file = `${DATA}/m/${mm[1]}.${mm[2]}`;
       if (!existsSync(file)) return send(res, 404, { error: "not found" });
       res.writeHead(200, { "Content-Type": mm[2] === "json" ? "application/json" : TYPES[mm[2]], "Cache-Control": "public, max-age=31536000, immutable", "Access-Control-Allow-Origin": "*", "X-Content-Type-Options": "nosniff" });
       return res.end(readFileSync(file));
     }
     if ((url.pathname === "/chart" || url.pathname === "/trades") && req.method === "GET") {
+      if (tooMany(ip, false)) return send(res, 429, { error: "too many requests" });
       const pool = String(url.searchParams.get("pool") || "");
       if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(pool)) return send(res, 400, { error: "pool=<address>" });
       const info = JSON.parse(await poolsBody()).pools.find((p) => p.address === pool);
@@ -587,7 +593,11 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === "/") return send(res, 200, "Lean AMM backend: /pools, /volume?start=&end=, /tokens?q=, /token-info?mints=, POST /rpc\n", "text/plain");
     send(res, 404, { error: "not found" });
   } catch (e) {
-    send(res, 502, { error: String(e.message || e) });
+    if (res.headersSent) res.destroy();
+    else send(res, 502, { error: String(e.message || e) });
   }
 });
+// One request must never end the process: what still escapes is logged, and the server keeps serving.
+server.on("clientError", (_e, socket) => { if (socket.writable) socket.end("HTTP/1.1 400 Bad Request\r\n\r\n"); else socket.destroy(); });
+process.on("unhandledRejection", (e) => console.log("unhandled:", e?.stack || e));
 server.listen(PORT, () => console.log(`lean-amm backend on :${PORT}, upstream ${UPSTREAM.includes("helius") ? "helius" : UPSTREAM}`));
