@@ -11,7 +11,8 @@
 //                        from every pool's transactions, indexed as they happen
 //   POST /metadata       a launch's name, symbol, description, image (a data URL) and links (website,
 //                        twitter, telegram): pinned to IPFS through Pinata (PINATA_JWT), else kept on the
-//                        service's volume; answered with the metadata URI its token points at
+//                        service's volume (served at PUBLIC_URL); answered with the metadata URI its token
+//                        points at
 //   GET  /m/<id>.json    that metadata (the standard token metadata JSON), and /m/<id>.<ext> its image
 //   GET  /chart?pool=&interval=  a pool's price (B per A) as candles; GET /trades?pool=  its latest trades
 //   GET  /health         ok
@@ -19,7 +20,7 @@
 // No dependencies: Node 20's http and fetch.
 
 import http from "node:http";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
 
 const PORT = Number(process.env.PORT || 8080);
@@ -63,19 +64,31 @@ const ALLOWED = new Set([
 // the stake program: lSOL's full-value unstake leaves the user a stake account, deactivated, which they claim
 const STAKE_KEY = decode58("Stake11111111111111111111111111111111111111");
 
-/** A getProgramAccounts of the stake program for one withdrawer's accounts (the page's unstakes list). */
-const walletStakes = (params) => params[0] === "Stake11111111111111111111111111111111111111"
-  && Array.isArray(params[1]?.filters) && params[1].filters.some((f) => f?.memcmp?.offset === 44 && typeof f.memcmp.bytes === "string" && f.memcmp.bytes.length >= 32);
+/** A getProgramAccounts of the stake program for one withdrawer's accounts: exactly the page's query (stake
+ * accounts, by one wallet's key at offset 44), which is then passed on as rebuilt here. */
+function walletStakes(params) {
+  const f = params[1]?.filters, m = Array.isArray(f) && f.length === 2 && f.some((x) => x?.dataSize === 200) && f.find((x) => x?.memcmp)?.memcmp;
+  if (!(params[0] === "Stake11111111111111111111111111111111111111" && m && m.offset === 44 && (m.encoding ?? "base58") === "base58"
+    && isKey(m.bytes) && !/^1+$/.test(m.bytes))) return false;
+  params[1] = { encoding: "base64", filters: [{ dataSize: 200 }, { memcmp: { offset: 44, bytes: m.bytes } }],
+    ...(["processed", "confirmed", "finalized"].includes(params[1].commitment) && { commitment: params[1].commitment }) };
+  return true;
+}
 
 /** Is this transaction (base64, legacy or v0) one the page builds? Every instruction's program must be one
- * the page calls (or a wallet's memo or Lighthouse check), and one of them this program, lSOL's stake
- * pool with the pool named, or the stake program (claiming an unstake). A program called is always among a message's own keys, never a lookup table's. */
-const PAGE_PROGRAMS = [
-  "11111111111111111111111111111111", "ComputeBudget111111111111111111111111111111", TOKEN, TOKEN_2022,
-  "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL", "metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s",
-  "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr", "Memo1UhkJRfHyvLMcVucJwxXeuD728EqVDDwQDxFMNo",
-  "L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95",
+ * the page calls (or a wallet's compute budget, memo or Lighthouse check), and one of them this program or
+ * lSOL's stake pool (its first account the pool), or else the transaction a claim: a stake Withdraw with
+ * nothing else that moves funds. The stake program is passed only as the page calls it: Withdraw (a claim)
+ * and Deactivate (after the pool's WithdrawStake). A program called is always among a message's own keys,
+ * never a lookup table's. */
+const WALLET_PROGRAMS = [
+  "ComputeBudget111111111111111111111111111111", "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr",
+  "Memo1UhkJRfHyvLMcVucJwxXeuD728EqVDDwQDxFMNo", "L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95",
 ].map(decode58);
+const PAGE_PROGRAMS = [...WALLET_PROGRAMS, ...[
+  "11111111111111111111111111111111", TOKEN, TOKEN_2022,
+  "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL", "metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s",
+].map(decode58)];
 function pageTransaction(base64) {
   if (typeof base64 !== "string" || base64.length > 1700) return false;
   const b = Buffer.from(base64, "base64");
@@ -89,27 +102,31 @@ function pageTransaction(base64) {
   o += 32 * keys + 32; // the keys, the blockhash
   if (o > b.length) return false;
   const key = (j) => b.subarray(at + 32 * j, at + 32 * j + 32);
-  const named = (target) => { for (let j = 0; j < keys; j++) if (key(j).equals(target)) return true; return false; };
-  let ours = false;
+  let ours = false, claim = false, moves = false;
   const n = len();
   for (let i = 0; i < n; i++) {
     if (o >= b.length) return false;
     const k = b[o++];
     if (k >= keys) return false;
-    const p = key(k);
-    if (p.equals(PROGRAM_KEY) || (p.equals(STAKE_POOL_KEY) && named(LSOL_POOL_KEY)) || p.equals(STAKE_KEY)) ours = true;
+    const p = key(k), na = skip(1), first = b[o - na], size = len(), tag = b[o];
+    o += size; // its accounts, then its data
+    if (p.equals(PROGRAM_KEY) || (p.equals(STAKE_POOL_KEY) && na > 0 && first < keys && key(first).equals(LSOL_POOL_KEY))) ours = true;
+    else if (p.equals(STAKE_KEY)) { if (size === 12 && tag === 4) claim = true; else if (!(size === 4 && tag === 5)) return false; }
     else if (!PAGE_PROGRAMS.some((q) => q.equals(p))) return false;
-    skip(1); skip(1); // its accounts, its data
+    else if (!WALLET_PROGRAMS.some((q) => q.equals(p))) moves = true; // the system, token, ATA or metadata program
   }
-  return ours && o <= b.length;
+  return (ours || (claim && !moves)) && o <= b.length;
 }
 
 /** The client's address: X-Real-IP, which Railway's edge sets to it (X-Forwarded-For ends with the edge's own
  * address, and a client's own value there is dropped, but X-Real-IP says it alone); an IPv6 address by its
- * /64, which one subscriber holds whole. */
+ * /64, which one subscriber holds whole (written out in full first: `::` can stand for prefix groups). */
 function clientIp(req) {
-  const ip = String(req.headers["x-real-ip"] || req.socket.remoteAddress || "").trim().replace(/^::ffff:/, "");
-  return ip.includes(":") ? ip.split(":").slice(0, 4).join(":") + "::/64" : ip;
+  const ip = String(req.headers["x-real-ip"] || req.socket.remoteAddress || "").trim().replace(/^::ffff:/i, "");
+  if (!ip.includes(":")) return ip;
+  let h; try { h = new URL(`http://[${ip}]/`).hostname.slice(1, -1); } catch { return ip; }
+  const [a, b = ""] = h.split("::"), x = a ? a.split(":") : [], y = b ? b.split(":") : [];
+  return [...x, ...Array(Math.max(0, 8 - x.length - y.length)).fill("0"), ...y].slice(0, 4).join(":") + "::/64";
 }
 
 /** Requests in the last minute, by address: at most 300, of which 12 transactions. When the table is full,
@@ -129,8 +146,11 @@ function tooMany(ip, sending) {
   return r.all > 300 || r.sent > 12;
 }
 
+/** The largest answer the relay passes on: 4 MiB for the lists that grow (this program's pools, a wallet's
+ * token accounts), 1 MiB for anything else (a few accounts at most). */
+const maxAnswer = (method) => (method === "getProgramAccounts" || method === "getTokenAccountsByOwner" ? 4 << 20 : 1 << 20);
+
 /** Asks the RPC node; with `cap`, an answer longer than that many bytes is dropped as it comes (status 413). */
-const MAX_ANSWER = 4 << 20;
 async function upstream(method, params, id = 1, cap = 0) {
   const r = await fetch(UPSTREAM, {
     method: "POST", headers: { "Content-Type": "application/json" },
@@ -141,7 +161,7 @@ async function upstream(method, params, id = 1, cap = 0) {
   let size = 0;
   for await (const chunk of r.body) {
     size += chunk.length;
-    if (size > cap) { r.body.cancel().catch(() => {}); return { status: 413, body: Buffer.alloc(0) }; }
+    if (size > cap) return { status: 413, body: Buffer.alloc(0) }; // (leaving the loop cancels the rest)
     parts.push(chunk);
   }
   return { status: r.status, body: Buffer.concat(parts) };
@@ -151,6 +171,7 @@ async function rpc(req, body, ip) {
   const fail = (id, message, code = -32601) => ({ status: 200, json: { jsonrpc: "2.0", id: id ?? null, error: { code, message } } });
   if (!body || Array.isArray(body) || typeof body.method !== "string") return fail(null, "one JSON-RPC request at a time");
   const { method, params = [], id } = body;
+  if (!Array.isArray(params)) return fail(id, "params: an array", -32602);
   if (!ALLOWED.has(method)) return fail(id, `${method} is not passed on here`);
   if (tooMany(ip, method === "sendTransaction")) return { status: 429, json: { jsonrpc: "2.0", id, error: { code: -32005, message: "too many requests: wait a minute" } } };
   if (method === "sendTransaction") {
@@ -161,7 +182,7 @@ async function rpc(req, body, ip) {
   if (method === "getMultipleAccounts" && !(Array.isArray(params[0]) && params[0].length <= 100)) return fail(id, "at most 100 accounts at a time");
   if (method === "getSignatureStatuses" && !(Array.isArray(params[0]) && params[0].length <= 50)) return fail(id, "at most 50 signatures at a time");
   try {
-    const r = await upstream(method, params, id, MAX_ANSWER);
+    const r = await upstream(method, params, id, maxAnswer(method));
     if (r.status === 413) return fail(id, "the answer is too large to pass on", -32000);
     return { status: r.status, raw: r.body };
   } catch {
@@ -181,7 +202,12 @@ const remember = (m, entry) => {
 const isKey = (s) => typeof s === "string" && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(s) && encode58(decode58(s)) === s && decode58(s).length === 32;
 const searchCache = new Map(); // query → { list, at }
 
-async function jup(path) {
+/** Asks Jupiter. What visitors' requests cause is at most 100 calls a minute for the whole server (random
+ * searches must not use up this server's standing with Jupiter); the pools' own refresh is not counted. */
+let jupMinute = { at: 0, n: 0 };
+async function jup(path, visitor = true) {
+  if (Date.now() - jupMinute.at > 60000) jupMinute = { at: Date.now(), n: 0 };
+  if (visitor && ++jupMinute.n > 100) throw refuse("token search is busy: try again in a minute");
   const r = await fetch(JUP + path, { signal: AbortSignal.timeout(8000) });
   if (!r.ok) throw new Error(`jupiter ${r.status}`);
   return r.json();
@@ -194,16 +220,16 @@ const fromJupiter = (t) => ({
 });
 
 /** What Jupiter knows of these mints, at most a minute old (unlisted ones: null, asked again after 10 min). */
-async function tokenInfo(mints) {
+async function tokenInfo(mints, visitor = true) {
   const now = Date.now();
   const want = [...new Set(mints)].filter((m) => { const c = tokenCache.get(m); return !c || now - c.at > (c.info ? 60000 : 600000); });
   for (let i = 0; i < want.length; i += 100) {
     const part = want.slice(i, i + 100);
     try {
-      const found = await jup(`/tokens/v2/search?query=${part.join(",")}`);
+      const found = await jup(`/tokens/v2/search?query=${part.join(",")}`, visitor);
       for (const t of found) if (part.includes(t.id)) remember(t.id, { info: fromJupiter(t), at: now });
       for (const m of part) if (!found.some((t) => t.id === m)) remember(m, { info: tokenCache.get(m)?.info || null, at: now });
-    } catch { /* stale names are better than none */ }
+    } catch (e) { if (e.visitor) throw e; /* (over the budget: 503, and the page asks Jupiter itself) stale names are better than none */ }
   }
   return Object.fromEntries(mints.map((m) => [m, tokenCache.get(m)?.info || null]));
 }
@@ -225,7 +251,7 @@ async function search(q) {
 // ------------------------------------------------------------------ the pools, cached
 
 const POOL_SIZE = 256;
-let pools = { at: 0, body: null, refreshing: null };
+let pools = { at: 0, body: null, byAddr: new Map(), refreshing: null, failedAt: 0, error: null }, poolInfo = {};
 
 /** Is the pool's recorded authority the address derived from "auth", the pool and its bump (the program's
  * own: it signed a zero-byte allocation for it on opening, so that address is off the curve)? Only then does
@@ -290,7 +316,10 @@ async function loadPools() {
     const m = JSON.parse((await upstream("getMultipleAccounts", [part, { encoding: "base64", dataSlice: { offset: 0, length: 0 } }])).body.toString());
     (m.result?.value || []).forEach((acc, k) => { owners[part[k]] = acc?.owner || TOKEN; });
   }
-  const info = await tokenInfo([...mints, SOL]);
+  // (what was known of a pool's mints is kept here too: visitors' lookups can push them out of the cache)
+  const info = await tokenInfo([...mints, SOL], false);
+  for (const m in info) info[m] ??= poolInfo[m] ?? null;
+  poolInfo = info;
   // lSOL, until Jupiter prices it: SOL's price at the stake pool's rate (total lamports over supply)
   const lsolUsd = await lsolPrice(info[SOL]?.usd);
   if (lsolUsd) info[LSOL_MINT] = { ...(info[LSOL_MINT] || { mint: LSOL_MINT, symbol: "lSOL", name: "Lean Staked SOL", icon: "https://amm.leanclient.app/lsol.png", decimals: 9, tokenProgram: TOKEN }), usd: lsolUsd, verified: true, trusted: true };
@@ -306,10 +335,10 @@ async function loadPools() {
       p.mcap = bUsd ? (eb * eb / Number(p.virtB) / 10 ** p.decB) * bUsd : null;
       p.progress = Number(p.resB) / ((Math.sqrt(7) - 1) * Number(p.virtB));
       p.created = await openedAt(p.address);
-      const trades = [...swaps.values()].flat().filter((x) => x.pool === p.address);
+      const trades = poolSwaps(p.address);
       p.trades = trades.length;
       p.trades24h = trades.filter((x) => x.t >= now - 86400).length;
-      p.lastTrade = trades.reduce((m, x) => Math.max(m, x.t || 0), 0) || null;
+      p.lastTrade = trades.at(-1)?.t || null;
     }
     out.push(p);
   }
@@ -320,12 +349,21 @@ async function loadPools() {
 
 async function poolsBody() {
   if (pools.body && Date.now() - pools.at < 10000) return pools.body;
-  if (!pools.refreshing) {
-    pools.refreshing = loadPools().then((body) => { pools = { at: Date.now(), body, refreshing: null }; return body; })
-      .catch((e) => { pools.refreshing = null; if (pools.body) return pools.body; throw e; });
+  // after a failed refresh the node is not asked again for 5 s: a failing node is not asked once per visitor
+  if (!pools.refreshing && Date.now() - pools.failedAt > 5000) {
+    pools.refreshing = loadPools().then((body) => {
+      pools = { at: Date.now(), body, byAddr: new Map(JSON.parse(body).pools.map((p) => [p.address, p])), refreshing: null, failedAt: 0, error: null };
+      return body;
+    }).catch((e) => {
+      console.log("pools:", e.message);
+      Object.assign(pools, { refreshing: null, failedAt: Date.now(), error: e });
+      if (pools.body) return pools.body;
+      throw e;
+    });
   }
-  // a stale answer at once if there is one; the refresh lands for the next visitor
-  return pools.body && Date.now() - pools.at < 120000 ? pools.body : pools.refreshing;
+  // a stale answer at once if there is one (of any age, while the node fails); the refresh lands for the next visitor
+  if (pools.body && (Date.now() - pools.at < 120000 || !pools.refreshing)) return pools.body;
+  return pools.refreshing || Promise.reject(pools.error);
 }
 
 // ------------------------------------------------------------------ swaps, indexed (volume and fees)
@@ -335,7 +373,11 @@ async function poolsBody() {
 // fee }. Kept in memory and rebuilt from the chain on a restart (the program is young; this is small).
 
 const CONCURRENCY = Number(process.env.INDEX_CONCURRENCY || (UPSTREAM.includes("helius") ? 16 : 3));
-const swaps = new Map(); // signature → [{ t, pool, mint, amount, fee }]
+const seen = new Set(); // every signature looked at, a swap or not, so that none is fetched twice
+const byPool = new Map(); // pool → { list: its swaps [{ t, pool, mint, amount, fee, ... }], sorted }
+const note = (x) => { const e = byPool.get(x.pool); if (e) { e.list.push(x); e.sorted = false; } else byPool.set(x.pool, { list: [x], sorted: true }); };
+/** A pool's swaps, oldest first (sorted when asked for: they are found newest first, page by page). */
+const poolSwaps = (pool) => { const e = byPool.get(pool); if (!e) return []; if (!e.sorted) { e.list.sort((a, b) => a.t - b.t); e.sorted = true; } return e.list; };
 const newest = new Map(); // pool → newest signature seen
 let indexedAt = 0, indexing = null;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -396,11 +438,13 @@ async function indexSwaps() {
       const sigs = await call("getSignaturesForAddress", [pool, { limit: 1000, ...(before ? { before } : {}), ...(stop ? { until: stop } : {}) }]);
       if (!sigs.length) break;
       first = first || sigs[0].signature;
-      const todo = sigs.filter((s) => !s.err && !swaps.has(s.signature));
+      const todo = sigs.filter((s) => !s.err && !seen.has(s.signature));
       for (let i = 0; i < todo.length; i += CONCURRENCY) {
         await Promise.all(todo.slice(i, i + CONCURRENCY).map(async (s) => {
           const tx = await call("getTransaction", [s.signature, { encoding: "json", maxSupportedTransactionVersion: 1, commitment: "confirmed" }]);
-          swaps.set(s.signature, tx && !tx.meta?.err ? swapsOf(tx, fees, s.signature) : []);
+          if (seen.has(s.signature)) return;
+          seen.add(s.signature);
+          if (tx && !tx.meta?.err) swapsOf(tx, fees, s.signature).forEach(note);
         }));
       }
       if (sigs.length < 1000) break;
@@ -420,7 +464,7 @@ keepIndexing();
 
 /** A pool's price history as candles: B per A after each swap (real plus virtual reserves), bucketed. */
 function candles(pool, virtA, virtB, seconds, since) {
-  const list = [...swaps.values()].flat().filter((x) => x.pool === pool && x.resA != null && x.resB != null && x.t >= since).sort((a, b) => a.t - b.t);
+  const list = poolSwaps(pool).filter((x) => x.resA != null && x.resB != null && x.t >= since);
   const out = [];
   for (const x of list) {
     const price = Number(x.resB + virtB) / Number(x.resA + virtA);
@@ -431,17 +475,24 @@ function candles(pool, virtA, virtB, seconds, since) {
   }
   return out;
 }
-/** Volume and fees between two unix times, by input mint, in raw units. */
+/** Volume and fees between two unix times, by input mint, in raw units (each pool's swaps from the first at
+ * `start`, found by halving). */
 function volume(start, end) {
   const vol = {}, fee = {};
   let count = 0;
-  for (const list of swaps.values()) for (const s of list) {
-    if (s.t < start || s.t >= end) continue;
-    count++;
-    vol[s.mint] = ((BigInt(vol[s.mint] ?? 0)) + s.amount).toString();
-    fee[s.mint] = ((BigInt(fee[s.mint] ?? 0)) + (s.amount * BigInt(s.fee)) / 10000n).toString();
+  for (const pool of byPool.keys()) {
+    const list = poolSwaps(pool);
+    let lo = 0, hi = list.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (list[mid].t < start) lo = mid + 1; else hi = mid; }
+    for (let i = lo; i < list.length && list[i].t < end; i++) {
+      const s = list[i];
+      count++;
+      vol[s.mint] = (vol[s.mint] ?? 0n) + s.amount;
+      fee[s.mint] = (fee[s.mint] ?? 0n) + (s.amount * BigInt(s.fee)) / 10000n;
+    }
   }
-  return { start, end, swaps: count, volume: vol, fees: fee, indexedThrough: Math.floor(indexedAt / 1000) };
+  const text = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, v.toString()]));
+  return { start, end, swaps: count, volume: text(vol), fees: text(fee), indexedThrough: Math.floor(indexedAt / 1000) };
 }
 
 // ------------------------------------------------------------------ launch metadata, on the volume
@@ -450,7 +501,12 @@ const DATA = process.env.DATA_DIR || "/data";
 const IMAGES = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif" };
 const TYPES = Object.fromEntries(Object.entries(IMAGES).map(([t, e]) => [e, t]));
 try { mkdirSync(`${DATA}/m`, { recursive: true }); } catch {}
-const posted = new Map();
+// the address the stored files are served at (fixed: not the request's Host, which a client chooses)
+const PUBLIC_URL = (process.env.PUBLIC_URL || (process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}` : "https://lean-amm-api-production.up.railway.app")).replace(/\/$/, "");
+const posted = new Map(); // address → times of its posts in the last 10 minutes (every attempt)
+/** An error whose message is meant for the visitor (their request was at fault, or the server is busy); any
+ * other is logged, not shown. */
+const refuse = (m) => Object.assign(new Error(m), { visitor: true });
 
 /** Pins a file to IPFS through Pinata (PINATA_JWT): its gateway URL. */
 async function pin(bytes, filename, type) {
@@ -470,13 +526,13 @@ async function storeMetadata(body, base) {
   const text = (v, n) => String(v ?? "").trim().slice(0, n);
   const link = (v) => { const u = text(v, 200); return /^https:\/\/[^\s"<>]+$/.test(u) ? u : ""; };
   const name = text(body.name, 32), symbol = text(body.symbol, 10).replace(/\s/g, "");
-  if (!name || !symbol) throw new Error("a name and a symbol are needed");
+  if (!name || !symbol) throw refuse("a name and a symbol are needed");
   const m = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=]+)$/.exec(String(body.image || ""));
-  if (!m) throw new Error("an image (png, jpeg, webp or gif) is needed");
+  if (!m) throw refuse("an image (png, jpeg, webp or gif) is needed");
   const bytes = Buffer.from(m[2], "base64");
-  if (bytes.length > 1_000_000) throw new Error("the image is over 1 MB");
+  if (bytes.length > 1_000_000) throw refuse("the image is over 1 MB");
   const ext = IMAGES[m[1]];
-  const id = createHash("sha256").update(name).update("\0").update(symbol).update("\0").update(bytes).update(String(Date.now())).digest("hex").slice(0, 16);
+  const id = randomBytes(8).toString("hex"); // never shared by two launches, so one cannot overwrite another
   const ipfs = !!process.env.PINATA_JWT?.trim();
   const image = ipfs ? await pin(bytes, `${symbol}.${ext}`, m[1]) : `${base}/m/${id}.${ext}`;
   const website = link(body.website), twitter = link(body.twitter), telegram = link(body.telegram);
@@ -509,8 +565,39 @@ function send(res, status, body, type = "application/json", cache = "no-store") 
   res.writeHead(status, { "Content-Type": type, "Cache-Control": cache, "X-Content-Type-Options": "nosniff" });
   res.end(typeof body === "string" || Buffer.isBuffer(body) ? body : JSON.stringify(body));
 }
+/** JSON only: a cross-site page can send text/plain without asking, but not JSON. */
+const isJson = (req) => /^application\/json\b/i.test(req.headers["content-type"] || "");
+/** A request's body as text, read as bytes; null if it is over `max` bytes (said or sent). */
+async function readBody(req, max) {
+  if (Number(req.headers["content-length"]) > max) return null;
+  const parts = [];
+  let size = 0;
+  for await (const chunk of req) { size += chunk.length; if (size > max) return null; parts.push(chunk); }
+  return Buffer.concat(parts).toString();
+}
+/** Counts a request among those in progress, in all and from its address, until its answer is done or
+ * dropped; false (and nothing counted) when `most` are in progress in all, or `each` from the address. */
+const uploads = { all: 0, by: new Map() }, relays = { all: 0, by: new Map() };
+function slot(table, ip, res, most, each) {
+  if (table.all >= most || (table.by.get(ip) || 0) >= each) return false;
+  table.all++;
+  table.by.set(ip, (table.by.get(ip) || 0) + 1);
+  const socket = res.req.socket, free = () => {
+    if (free.done) return;
+    free.done = true;
+    socket.off("close", free);
+    table.all--; const n = table.by.get(ip) - 1; if (n) table.by.set(ip, n); else table.by.delete(ip);
+  };
+  res.on("close", free);
+  // a pipelined answer still waiting for its connection never closes if the connection closes first: it is freed
+  // with the connection (as many can wait on one connection as the caps allow, hence no listener limit)
+  if (!res.socket) socket.setMaxListeners(0).on("close", free);
+  return true;
+}
 
-const server = http.createServer(async (req, res) => {
+// a request's headers and body must arrive within 30 s (checked every 5 s), and a connection that makes no
+// progress for 75 s (an answer nobody reads) is closed
+const server = http.createServer({ requestTimeout: 30000, connectionsCheckingInterval: 5000 }, async (req, res) => {
   cors(req, res);
   if (req.method === "OPTIONS") return send(res, 204, "");
   const ip = clientIp(req);
@@ -519,7 +606,7 @@ const server = http.createServer(async (req, res) => {
     // ended the process
     let url;
     try { url = new URL(req.url, "http://x"); } catch { return send(res, 400, { error: "bad request" }); }
-    if (url.pathname === "/health") return send(res, 200, { ok: true, program: PROGRAM, upstream: UPSTREAM.includes("helius") ? "helius" : "public", indexedThrough: Math.floor(indexedAt / 1000), transactions: swaps.size });
+    if (url.pathname === "/health") return send(res, 200, { ok: true, program: PROGRAM, upstream: UPSTREAM.includes("helius") ? "helius" : "public", indexedThrough: Math.floor(indexedAt / 1000), transactions: seen.size });
     if (url.pathname === "/pools" && req.method === "GET") return send(res, 200, await poolsBody(), "application/json", "public, max-age=5");
     if (url.pathname === "/tokens" && req.method === "GET") {
       if (tooMany(ip, false)) return send(res, 429, { error: "too many requests" });
@@ -534,42 +621,57 @@ const server = http.createServer(async (req, res) => {
       if (tooMany(ip, false)) return send(res, 429, { error: "too many requests" });
       const start = Number(url.searchParams.get("start")), end = Number(url.searchParams.get("end"));
       if (!(start > 0 && end > start)) return send(res, 400, { error: "start and end: unix seconds" });
-      keepIndexing();
+      // (no indexing pass from here: the minute's timer keeps the index fresh, and a request must not cost a pass)
       if (indexedAt / 1000 < end) return send(res, 503, { error: "not indexed that far yet", indexedThrough: Math.floor(indexedAt / 1000) });
       return send(res, 200, volume(start, end), "application/json", "public, max-age=60");
     }
     if (url.pathname === "/metadata" && req.method === "POST") {
-      const now = Date.now(), r0 = posted.get(ip) || [];
-      const recentPosts = r0.filter((t) => now - t < 600000);
-      if (recentPosts.length >= 10) return send(res, 429, { error: "too many launches from here: wait a few minutes" });
-      let raw = "";
-      for await (const chunk of req) { raw += chunk; if (raw.length > 1_500_000) return send(res, 413, { error: "too large" }); }
+      if (!isJson(req)) return send(res, 415, { error: "Content-Type: application/json" });
+      // every attempt counts, and before its body is read: posts sent together see each other, and failing
+      // ones cannot be sent without end. At most 2 uploads at once from an address and 32 in all, so that
+      // unfinished uploads cannot fill the memory
+      const now = Date.now(), times = (posted.get(ip) || []).filter((t) => now - t < 600000);
+      if (times.length >= 10) return send(res, 429, { error: "too many launches from here: wait a few minutes" });
+      if (!slot(uploads, ip, res, 32, 2)) return send(res, 503, { error: "busy: try again in a moment" });
+      posted.delete(ip);
+      posted.set(ip, [...times, now]); // (last: so that the table, when full, loses the longest quiet first)
+      if (posted.size > 20000) for (const k of posted.keys()) { if (posted.size <= 15000) break; posted.delete(k); }
+      const raw = await readBody(req, 1_500_000);
+      if (raw == null) return send(res, 413, { error: "too large" });
       let body = null;
-      try { body = JSON.parse(raw); } catch { return send(res, 400, { error: "JSON, please" }); }
+      try { body = JSON.parse(raw); } catch {}
+      if (!body || typeof body !== "object") return send(res, 400, { error: "JSON, please" });
       try {
-        const out = await storeMetadata(body, `https://${req.headers.host}`);
-        posted.set(ip, [...recentPosts, now]);
-        return send(res, 200, out);
-      } catch (e) { return send(res, 400, { error: e.message }); }
+        return send(res, 200, await storeMetadata(body, PUBLIC_URL));
+      } catch (e) {
+        if (e.visitor) return send(res, 400, { error: e.message });
+        console.log("metadata:", e.message);
+        return send(res, 502, { error: "the metadata could not be stored" });
+      }
     }
     const mm = /^\/m\/([0-9a-f]{16})\.(json|png|jpg|webp|gif)$/.exec(url.pathname);
     if (mm && req.method === "GET") {
       if (tooMany(ip, false)) return send(res, 429, { error: "too many requests" });
       const file = `${DATA}/m/${mm[1]}.${mm[2]}`;
       if (!existsSync(file)) return send(res, 404, { error: "not found" });
-      res.writeHead(200, { "Content-Type": mm[2] === "json" ? "application/json" : TYPES[mm[2]], "Cache-Control": "public, max-age=31536000, immutable", "Access-Control-Allow-Origin": "*", "X-Content-Type-Options": "nosniff" });
+      res.writeHead(200, { "Content-Type": mm[2] === "json" ? "application/json" : TYPES[mm[2]], "Cache-Control": "public, max-age=31536000, immutable", "Access-Control-Allow-Origin": "*", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; sandbox" });
       return res.end(readFileSync(file));
     }
     if ((url.pathname === "/chart" || url.pathname === "/trades") && req.method === "GET") {
       if (tooMany(ip, false)) return send(res, 429, { error: "too many requests" });
       const pool = String(url.searchParams.get("pool") || "");
       if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(pool)) return send(res, 400, { error: "pool=<address>" });
-      const info = JSON.parse(await poolsBody()).pools.find((p) => p.address === pool);
+      await poolsBody();
+      const info = pools.byAddr.get(pool);
       if (!info) return send(res, 404, { error: "no such pool" });
       const virtA = BigInt(info.virtA || 0), virtB = BigInt(info.virtB || 0);
       if (url.pathname === "/trades") {
-        const limit = Math.min(200, Number(url.searchParams.get("limit")) || 50);
-        const list = [...swaps.values()].flat().filter((x) => x.pool === pool).sort((a, b) => b.t - a.t).slice(0, limit)
+        const limit = Math.max(1, Math.min(200, Math.floor(Number(url.searchParams.get("limit"))) || 50));
+        // the newest first, those of the same second in the order found (from the whole of the oldest second taken)
+        const all = poolSwaps(pool);
+        let from = Math.max(0, all.length - limit);
+        while (from > 0 && all[from - 1].t === all[from].t) from--;
+        const list = all.slice(from).sort((a, b) => b.t - a.t).slice(0, limit)
           .map((x) => ({ t: x.t, sig: x.sig, user: x.user, side: x.mint === info.mintB ? "buy" : "sell", in: x.amount.toString(), out: x.out?.toString() ?? null,
             price: x.resA != null ? Number(x.resB + virtB) / Number(x.resA + virtA) : null }));
         return send(res, 200, { pool, trades: list, indexedThrough: Math.floor(indexedAt / 1000) }, "application/json", "public, max-age=5");
@@ -581,10 +683,15 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { pool, interval: seconds, first, candles: candles(pool, virtA, virtB, seconds, since), indexedThrough: Math.floor(indexedAt / 1000) }, "application/json", "public, max-age=10");
     }
     if (url.pathname === "/rpc" && req.method === "POST") {
-      // JSON only: a cross-site page can send text/plain without asking, but not JSON
-      if (!/^application\/json\b/i.test(req.headers["content-type"] || "")) return send(res, 415, { error: "Content-Type: application/json" });
-      let raw = "";
-      for await (const chunk of req) { raw += chunk; if (raw.length > 20000) return send(res, 413, { error: "too large" }); }
+      if (!isJson(req)) return send(res, 415, { error: "Content-Type: application/json" });
+      res.setTimeout(20000, () => res.destroy());
+      const raw = await readBody(req, 20000);
+      if (raw == null) return send(res, 413, { error: "too large" });
+      // an answer (up to MiBs) is held until it is read: at most 8 at once from an address and 64 in all, each
+      // dropped if its reader stalls for 20 s (429: the page's client tries again). Counted once the body is in:
+      // a body sent a byte at a time costs nothing to send, and must not hold a place everyone shares
+      if (req.socket.destroyed) return;
+      if (!slot(relays, ip, res, 64, 8)) return send(res, 429, { jsonrpc: "2.0", id: null, error: { code: -32005, message: "too many requests at once: try again" } });
       let body = null;
       try { body = JSON.parse(raw); } catch {}
       const r = await rpc(req, body, ip);
@@ -593,11 +700,19 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === "/") return send(res, 200, "Lean AMM backend: /pools, /volume?start=&end=, /tokens?q=, /token-info?mints=, POST /rpc\n", "text/plain");
     send(res, 404, { error: "not found" });
   } catch (e) {
+    // (logged, not shown: the message can be an internal one, or quote an upstream answer; a client that
+    // went away is not news, nor a failed pools refresh again, once for each visitor, nor a busy answer)
+    if (e?.code !== "ECONNRESET" && e !== pools.error && !e?.visitor) console.log(`${req.method} ${String(req.url).slice(0, 200)}:`, e?.message || e);
     if (res.headersSent) res.destroy();
-    else send(res, 502, { error: String(e.message || e) });
+    else send(res, e?.visitor ? 503 : 502, { error: e?.visitor ? e.message : "upstream error" });
   }
 });
+server.timeout = 75000;
 // One request must never end the process: what still escapes is logged, and the server keeps serving.
-server.on("clientError", (_e, socket) => { if (socket.writable) socket.end("HTTP/1.1 400 Bad Request\r\n\r\n"); else socket.destroy(); });
+// The socket is closed once the 400 is written, not half-closed: a client that does not read it (a request
+// that timed out, say) would otherwise keep its /metadata or /rpc slot.
+server.on("clientError", (_e, socket) => { if (socket.writable) socket.end("HTTP/1.1 400 Bad Request\r\n\r\n", () => socket.destroy()); else socket.destroy(); });
 process.on("unhandledRejection", (e) => console.log("unhandled:", e?.stack || e));
-server.listen(PORT, () => console.log(`lean-amm backend on :${PORT}, upstream ${UPSTREAM.includes("helius") ? "helius" : UPSTREAM}`));
+// (the RPC node by its host alone: its URL can hold a key)
+const upstreamHost = (() => { try { return new URL(UPSTREAM).host; } catch { return "(not a URL)"; } })();
+server.listen(PORT, () => console.log(`lean-amm backend on :${PORT}, upstream ${upstreamHost}`));
