@@ -841,7 +841,6 @@ function renderStake() {
   const rate = stakePool ? sp.rate(stakePool) : null;
   $("stRate").textContent = rate ? `${rate.toFixed(6)} SOL` : "–";
   $("stTotal").textContent = stakePool ? `${num(Number(stakePool.totalLamports) / 1e9)} SOL` : "–";
-  $("stApy").textContent = "≈ 5%";
   const h = epochHoursLeft();
   $("stBacking").textContent = stakePool ? `${num(Number(stakePool.totalLamports) / 1e9)} SOL stands behind ${num(Number(stakePool.supply) / 1e9)} lSOL, so 1 lSOL = ${rate.toFixed(4)} SOL. Three ways back to SOL:` : "";
   $("stEpochLeft").textContent = h == null ? "about 2 days at most" : `this epoch ends ${inHours(h)}`;
@@ -853,7 +852,7 @@ function renderStake() {
     + fact("Fees", "0% to stake · 1% of rewards · 0.1% to unstake") + fact("Validator commission", "5%")
     + fact("Instant unstake, from the reserve", stakePool ? `${reserveSol()} SOL` : "–")
     + (p ? fact("SOL / lSOL market", `${num(Number(key(p.mintA) === SOL ? p.resA : p.resB) / 1e9)} SOL + ${num(Number(key(p.mintA) === SOL ? p.resB : p.resA) / 1e9)} lSOL · 1 lSOL = ${poolPrice.toFixed(4)} SOL`, rate && poolPrice < rate * 0.99 ? "warn" : "") : "")
-    + fact("Estimated yield", "network staking rewards, less the 5% commission and the pool's 1%");
+    + fact("Rewards", 'only for epochs in which the validator votes. Whether it is voting now: <a href="https://leanclient.app/#node" target="_blank" rel="noopener">leanclient.app/#node</a>');
   const inn = stake.dir === "in";
   $("stTabIn").setAttribute("aria-selected", inn); $("stTabOut").setAttribute("aria-selected", !inn);
   $("stInLab").textContent = inn ? "You stake" : "You unstake";
