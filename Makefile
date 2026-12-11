@@ -92,3 +92,48 @@ spec-check: refine-ex
 	REFINE=spec-image scripts/refine.sh build/refine/cases $(IMAGE)
 
 .PHONY: test proofs refine refine-ex onchain built-words verify-image web proven autoproof spec-check
+
+# ---------------------------------------------------------------- Lean AMM v2 (DESIGN-v2.md)
+# make v2          build/lean_amm_v2_devnet.so (devnet fee destination), build/lean_amm_v2_test.so (LiteSVM only),
+#                  build/test_hook.so (the tests' transfer hook)
+# make v2-mainnet  build/lean_amm_v2.so: refused while the mainnet fee destination is a placeholder (scripts/keys-v2.mjs)
+# make v2-test     every check in tests-v2/ (LiteSVM; Meteora DAMM v2 from make v2-venues as the reference)
+# make v2-proofs   the theorems of LeanAmmV2.Proofs, and what each rests on
+# Every Lean build runs through scripts/run.sh (nice, 4 threads, a memory cap): the box is shared.
+RUN ?= scripts/run.sh
+SOLANA ?= $(HOME)/.local/share/solana/install/releases/4.3.0/solana-release/bin/solana
+V2SRC = $(wildcard LeanAmmV2/*.lean) lakefile.toml lean-toolchain
+v2entry_devnet = entrypointDevnet
+v2entry_test = entrypointTest
+
+v2: build/lean_amm_v2_devnet.so build/lean_amm_v2_test.so build/test_hook.so
+build/lean_amm_v2_%.so: $(V2SRC)
+	$(RUN) $(LAKE) build LeanAmmV2
+	mkdir -p build
+	$(RUN) $(LAKE) exe lean-svm build LeanAmmV2.Entry LeanAmmV2.$(v2entry_$*) -o $@ > /dev/null
+	sha256sum $@
+build/lean_amm_v2.so: $(V2SRC)
+	@! grep -q PLACEHOLDER LeanAmmV2/Keys.lean || { echo "the mainnet fee destination is a placeholder: set it in scripts/keys-v2.mjs, run node scripts/keys-v2.mjs"; exit 1; }
+	$(RUN) $(LAKE) build LeanAmmV2
+	$(RUN) $(LAKE) exe lean-svm build LeanAmmV2.Entry LeanAmmV2.entrypoint -o $@ > /dev/null
+	sha256sum $@
+v2-mainnet: build/lean_amm_v2.so
+build/test_hook.so: LeanAmmV2/TestHook.lean
+	$(RUN) $(LAKE) build LeanAmmV2.TestHook
+	$(RUN) $(LAKE) exe lean-svm build LeanAmmV2.TestHook LeanAmmV2.TestHook.entrypoint -o $@ > /dev/null
+
+v2-test: v2
+	nice cargo run --release --manifest-path tests-v2/Cargo.toml | tee build/v2-test.log | tail -1
+
+v2-proofs:
+	$(RUN) $(LAKE) build LeanAmmV2.Proofs
+	$(RUN) $(LAKE) env lean scripts/AxiomsV2.lean
+
+# Meteora DAMM v2 from mainnet, for the reference tests (RPC: $HELIUS_RPC_URL; not committed)
+v2-venues: tests-v2/fixtures/damm_v2.so
+tests-v2/fixtures/damm_v2.so:
+	@test -n "$(HELIUS_RPC_URL)" || { echo "set HELIUS_RPC_URL"; exit 1; }
+	mkdir -p tests-v2/fixtures
+	@$(SOLANA) program dump -u "$$HELIUS_RPC_URL" cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG $@
+
+.PHONY: v2 v2-mainnet v2-test v2-proofs v2-venues

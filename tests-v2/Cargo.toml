@@ -1,0 +1,21 @@
+[package]
+name = "lean-amm-v2-tests"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Lean AMM v2 in LiteSVM (Agave's runtime) with the real SPL Token, Token-2022 and associated token account programs,
+# Meteora DAMM v2 as dumped from mainnet (`make v2-venues`, its behaviour as a reference) and a Lean transfer hook:
+# `make v2-test`.
+[dependencies]
+litesvm = "0.18.2"
+agave-feature-set = "=4.3.2"
+solana-account = "4"
+solana-address = { version = "~2.7.0", features = ["curve25519"] }
+solana-clock = { version = "~3.2.0" }
+solana-instruction = "3"
+solana-keypair = "3"
+solana-message = "4"
+solana-signer = "3"
+solana-transaction = "4"
+sha2 = "=0.10.9"

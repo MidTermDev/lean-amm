@@ -54,3 +54,8 @@ moreLeanArgs = ["--tstack=1048576"]
 [[lean_exe]]
 name = "spec-image"
 root = "SpecImage"
+
+# Lean AMM v2 (DESIGN-v2.md): the program and its proofs
+[[lean_lib]]
+name = "LeanAmmV2"
+globs = ["LeanAmmV2.+"]
