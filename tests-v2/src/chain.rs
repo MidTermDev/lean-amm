@@ -215,3 +215,11 @@ impl Chain {
     }
     pub fn hook_count(&self, mint: &Address) -> u64 { self.u64_at(&pda(&[b"counter", mint.as_ref()], &self.hook), 0) }
 }
+
+impl Chain {
+    /// A token account of `mint` owned by a fresh wallet (not an associated one).
+    pub fn token_account_any(&mut self, mint: &Address) -> Address {
+        let owner = Address::new_unique();
+        self.ata(mint, &owner)
+    }
+}
