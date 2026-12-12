@@ -315,9 +315,21 @@ random run, the red team (fee bypass, rounding, price adjustment on shared pools
 accounts, fake and wrong token programs, other pools' accounts, extra-account limits, NFT spoofing and reuse, bad
 opening accounts), and the DAMM v2 comparison.
 
-## 10. Deferred, and what the owner must decide
+## 10. Devnet
+
+Program `E89Ehoojf4R2fVANATZP1Vt1GmcRXbSdmicY87BfswjC` (devnet, upgradeable, authority the devnet deployer
+`GS9oLBwq…`; program keypair in `~/.config/lean-amm-v2/devnet/`, not in the repo), deployed 2026-12-12 at slot
+532,081,420 from `build/lean_amm_v2_devnet.so` (43,248 bytes, sha256 `27fcdcd7…7e9ed4f27`); its dump equals the build
+byte for byte. `node e2e-v2/e2e.mjs E89Eho…` (after `npm install` in `e2e-v2/`, with `HELIUS_DEVNET_RPC_URL` set):
+a Token-2022 token with a 1% transfer fee and a permanent delegate against an SPL token at a 2% LP fee (swaps checked
+to the unit, the 0.35% protocol fee, a second position, fees claimed, a lock, the protocol fee claimed to the devnet
+destination, the books after every step), and an adjustable pool on a range (Adjust, refused second position,
+refused Adjust after a lock): 23 checks, 0 failed (`e2e-v2/devnet-e2e.log` has every signature).
+
+## 11. Deferred, and what the owner must decide
 
 Deferred (in order of value): exact-out and partial-fill swaps; close position (rent back); rewards (farming);
+refilling a pool all of whose liquidity was removed (it stays empty; open a new one);
 position NFT metadata; market-cap fee scheduler; alpha vault; split position; delegate permissions; the bytecode
 proof (v1's method, `lean-solana-kit`); a page (the market page of v1 does not know v2 yet).
 

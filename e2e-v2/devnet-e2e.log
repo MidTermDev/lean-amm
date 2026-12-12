@@ -1,0 +1,53 @@
+
+== 2026-12-12T00:22:00.703Z Lean AMM v2 on devnet, program E89Ehoojf4R2fVANATZP1Vt1GmcRXbSdmicY87BfswjC
+[mint Token-2022 (transfer fee, permanent delegate)] p1Luq2D1FXrUgate8ZDgymjuPfJQkmTny5EimFRC9a57PMKho96cgAv53y3QVdggbyNanH7EVJqsAjd5g23Qhry
+[mint SPL Token] 3YN4nggiVtMpa4jWD8aZGf5UE1NbDBLr37Pmn9BQnEKgAkrgtSq3PSdNYQQn43YqzaDcKEe4PKmYGwpMVtuR7uJk
+[creator's token accounts, minted] 56xp3h9eQUGYChMiCwY7DeT7dbcfhVeYRUvZuKEcFC8HpAU3fnKFVfUwGpuEVURaZKfPzba7gSKaZyrgkg8n9cVL
+[vaults (the authority's associated accounts)] z2ZDPvM9T9mys78B4Nt3maf19WfrmwKjcaYbTmbN4wnt3cdkNPjQtcT65amxaQxebxVhx4coG9u5mAKzDb6fu4E
+[position NFT mint] 3bTpqeQj6uFzX5yuG35zn9KpPXEGxi3QWz9YF12KKoQEEP9FazNqbpv3J2nX9WQMxFkKEbkCNu6Zpoo2ugoArQmY
+[CreatePool] 4bXTWg99wGoxvukdaBpuXpAEXiavaK13Ch3Qj6Lf4a8TeTSntJQHmiau78J9Nt496i5VZwUexgEgniArhfkNAois
+  ok   CreatePool: reserve A is what arrived (1% transfer fee withheld, at most 1,000,000) (999999000000)
+  ok   CreatePool: the pool records the transfer fee (bit 1) and the permanent delegate (bit 12) of A (4098)
+  ok   CreatePool: each vault holds at least reserve + LP fees owed + protocol fees (A 999999000000 vs 999999000000, B 4000000000000 vs 4000000000000)
+[trader funded] 3dsxyBqW6W7FH3JFmubUHW8mnsVtTCwQ6QT3AK1VbKiSgEyDfYKVS8R3PCTkPP68uxvvutpGHbpuFQYJhCrFuuFr
+[Swap A→B] 53RuxyMknAXwczyqkmvaHLqPRNckt9TNf8FCptfJQcxpvM2YBCTKeuvV6E6EQKix1oZU2sUaiABLSW6PmyTWBs2h
+  ok   Swap A→B: the trader got the formula's amount (on what arrived, 2% LP + 0.35% protocol fee) (38669476571 vs 38669476571)
+  ok   Swap A→B: protocol fee 0.35% of the gross, rounded up (138600275 vs 138600275)
+  ok   Swap A→B: each vault holds at least reserve + LP fees owed + protocol fees (A 1009998000000 vs 1009998000000, B 3961330523429 vs 3961330523429)
+  ok   Swap with a minimum above what arrives: refused (error 7)
+[Swap B→A] 34fytqTDQ5CWmPwrTa9q12JDWxVijSR5BRjsPGVKd8MhA41rUny1DFPeJBgNNpKgrhew7RqvC7jrWGhVNktiwMmZ
+  ok   Swap B→A: paid
+  ok   Swap B→A: each vault holds at least reserve + LP fees owed + protocol fees (A 1000136355503 vs 1000136355503, B 4001330523429 vs 4001330523429)
+[position NFT mint] ULJncz53HWGBPbUBrDcmoqxNrUV9fJAsYqrKeBxDAmy6e2YwKdUHqqDDWE8iGzTeYpa4S75v4BL27ch5iQGxzuD
+[CreatePosition (the trader's)] CgGWVb23N1pPiqWPKD4H14EBb8nBxtXZqpSRoNKhHV2s6YCBJ2UsxvWT6c3oM7zgpDzCSCccPfFBfPPCBS8ufxB
+[AddLiquidity (the trader)] LCbmr1LtPPJVdo4hFT4gvzj16Tkg5n1SmgFhPWQND54kGNxLqM6Ch2u6z41skASjHefJpChEPyh6sHmzHVPQdEG
+  ok   AddLiquidity: the trader's position has liquidity (19997980593)
+  ok   AddLiquidity: each vault holds at least reserve + LP fees owed + protocol fees (A 1010134346197 vs 1010134346197, B 4041330523428 vs 4041330523428)
+[Swap A→B again] 5fDMtGYe8oJ26KsLCRsqtPn41gqNJyXMAKdWtacBcqatDp7qYaz3ataCY3Csyg21JCSJahu4ijFCFeqrRkqQhj8R
+[ClaimFees (the creator)] 21PHD1YWBkEaPCEpsKVReJEB24Dhfi9WgZWG4y49HfWNKo1DG4RLasyqUznte5BGirctgWLEbmBVBH8NwRCBE7HE
+  ok   ClaimFees: the creator got LP fees in B (1186091186)
+  ok   ClaimFees by someone else naming the creator's position: refused (error 3)
+[RemoveLiquidity (the trader, all of it)] 3Q9q2vxd4fra5VGnegPHuKyHXNEdsT4SBKPhBiyFFxmhfN6vL479VffSzK22Z2HytkZRGwD4o18EFkhA1HCmxeRq
+  ok   RemoveLiquidity: each vault holds at least reserve + LP fees owed + protocol fees (A 1004883885949 vs 1004883885949, B 3980907636776 vs 3980907636776)
+[Lock a tenth of the creator's position for ever] 45QEvwCEA9fJK3sX5MEc5DLp5Vr5AaD8D86QmJkP61fjESiHYYM2jaPLK2s8csPQ7zPq8Pqjo1DSCpE3n9QNFJ2G
+  ok   Lock: the pool counts it
+  ok   RemoveLiquidity of the locked tenth: refused (error 8)
+[ClaimProtocol B (to the devnet fee destination)] 4ucyikvVP9nARnhwLsA66SK3UDp6cozEQRnPVtJ8XoMSuJ5Exjd1DEoY8qFHJ5aQbsjyXhaPUGRMHHxe32kXqZzV
+  ok   ClaimProtocol: the protocol fee arrived (208255546 vs 208255546)
+  ok   ClaimProtocol: each vault holds at least reserve + LP fees owed + protocol fees (A 1004883885949 vs 1004883885949, B 3980699381230 vs 3980699381230)
+[mint SPL Token] 2xN8keo5sj2RnpgZdGWrdJY2k1shA2R8HLgyQTKCoehZuSNFWkfMcFiczifSdS8Nkik62BW9cdfU2gPbd3NTpB17
+[mint SPL Token] 63ELZhqAUwZ5xUZYToh9VR3UFFvjbtZ2WzXW2yHgu7SUogEXreRAaJfoEQzKWuHYmeBM8oiGfYuJvTTZK8uacEVG
+[tokens for the adjustable pool] 4PchhRozyjhQkgUa5Xf5oxkqRUpimrAeq41XihYJ57kw9QpeRN3dpuLNa18ENphDqiDMtLbgu7DLJte6nQCPBCiV
+[vaults (the authority's associated accounts)] 2gWsbVScFtZ2RE9UhRfpcMeeKVMY9Fx1s3mN18QuSkXLfkjGVuSZTsXHqRdfReakFwthu23txZahAmjURQidfERz
+[position NFT mint] 5Rrumz4NFDKxtKUtFYq73NnSTMdMbvsWW2GCRBWy8iNePPvSJqGqGohFxQP6UoQGsKZyhLrfD9z7Up5WMC8kvkua
+[CreatePool (adjustable, on a range)] 4y51u15rNuhNUk4coQNKzYyzykSSNk1YgphcxDBv52xr8CviwJSWTiLLjzSGQ7iV2Uh1yWtBexhSBGAc68HpHSu5
+  ok   adjustable pool: flagged on chain (byte 12)
+[position NFT mint] 4JHNqndqKuTRPfLSmkJQcCcFbzT77QPnShJdbkapudipwVFb4h7ggB919BBqKCsS2E8HfXahXQScmviTNJ7Zq7Ak
+  ok   CreatePosition in an adjustable pool: refused (error 9)
+[Adjust: price ×4 (A halved, B doubled), range moved] oPs6XiAybR9VyeEKESRJp72F8skCrAUNUrJmxoNiyHvoPnPiJZwFTMCtLzydrc89EKS1AqURkgitessMZJ1bvMP
+  ok   Adjust: reserves and virtual reserves are the targets
+  ok   Adjust: each vault holds at least reserve + LP fees owed + protocol fees (A 500000000000 vs 500000000000, B 2000000000000 vs 2000000000000)
+[Lock one unit of the adjustable pool's position for ever] 5zfmuZ5rDbCxdGW3M1PTWZBxoLtj24PzKfEn1KpUL7SkQAsYq7mTmfhyiovuMcTNJX1hBxj1DxxAQwQ6auLuV111
+  ok   Adjust after a lock: refused (error 8)
+[trader's SOL back] 3WRoQm2UBpxDyvGtuzu8zzgU7PYXkuWuPTSH4L5fp95nvepWgMQ6c8JA1LT4rJEQr3WRg4J9iJC8AjFD8doHiCHo
+== 23 checks passed, 0 failed
