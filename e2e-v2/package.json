@@ -1,0 +1,7 @@
+{
+  "name": "lean-amm-v2-e2e",
+  "private": true,
+  "type": "module",
+  "description": "Lean AMM v2 end to end on devnet (node e2e-v2/e2e.mjs)",
+  "dependencies": { "@solana/web3.js": "1.98.4" }
+}

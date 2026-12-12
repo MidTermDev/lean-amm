@@ -292,58 +292,70 @@ proves what they compute. -/
 @[inline] def firstLiquidity (a b : UInt64) : UInt64 :=
   if b <= 0xFFFFFFFFFFFFFFFF / a then isqrt64 (a * b) else isqrt64 a * isqrt64 b
 
-/-- A swap of `netIn` (what reached the vault) into a pool with real reserves `resIn`, `resOut`, virtual `virtIn`,
-`virtOut`, at LP fee `lp` and protocol fee `proto` (of 10^9), taken from the input or the output (`feeOnInput`), a
-share `comp` (of 10^4) of the LP fee compounding into the reserves: what the trader is paid, the reserves after,
-the LP fee for positions, the protocol fee. -/
+/-- A swap of `netIn` (what reached the vault) into a pool with effective reserves `effIn`, `effOut` (real plus
+virtual) and real reserves `resIn`, `resOut`, at LP fee `lp` and protocol fee `proto` (of 10^9) taken from the
+input, a share `comp` (of 10^4) of the LP fee compounding into the reserves: what the trader is paid, the real
+reserves after, the LP fee for positions, the protocol fee. -/
+def swapIn (resIn resOut effIn effOut netIn lp proto comp : UInt64) :
+    SolanaM (UInt64 × UInt64 × UInt64 × UInt64 × UInt64) := do
+  let lpFee ← mulDivCeil netIn lp Fees.den
+  let protoFee ← mulDivCeil netIn proto Fees.den
+  let fees ← checkedAdd64 lpFee protoFee
+  SolanaM.require (fees < netIn) E.slippage
+  let x := netIn - fees
+  let total ← checkedAdd64 effIn x
+  let out ← mulDiv x effOut total
+  SolanaM.require (out > 0 && out < resOut) E.slippage
+  let c ← mulDiv lpFee comp 10000
+  let newIn ← checkedAdd64 resIn (x + c)
+  return (out, newIn, resOut - out, lpFee - c, protoFee)
+
+/-- As `swapIn`, the fees taken from the output. -/
+def swapOut (resIn resOut effIn effOut netIn lp proto comp : UInt64) :
+    SolanaM (UInt64 × UInt64 × UInt64 × UInt64 × UInt64) := do
+  let total ← checkedAdd64 effIn netIn
+  let gross ← mulDiv netIn effOut total
+  SolanaM.require (gross > 0 && gross < resOut) E.slippage
+  let lpFee ← mulDivCeil gross lp Fees.den
+  let protoFee ← mulDivCeil gross proto Fees.den
+  let fees ← checkedAdd64 lpFee protoFee
+  SolanaM.require (fees < gross) E.slippage
+  let c ← mulDiv lpFee comp 10000
+  let newIn ← checkedAdd64 resIn netIn
+  return (gross - fees, newIn, resOut - gross + c, lpFee - c, protoFee)
+
+/-- A swap: `swapIn` or `swapOut` on the effective reserves (`virtIn`, `virtOut` the virtual ones). -/
 def swapStep (resIn resOut virtIn virtOut netIn lp proto comp : UInt64) (feeOnInput : Bool) :
     SolanaM (UInt64 × UInt64 × UInt64 × UInt64 × UInt64) := do
   let effIn ← checkedAdd64 resIn virtIn
   let effOut ← checkedAdd64 resOut virtOut
-  SolanaM.require (effIn > 0 && effOut > 0) E.math
-  if feeOnInput then
-    let lpFee ← mulDiv64Ceil netIn lp Fees.den
-    let protoFee ← mulDiv64Ceil netIn proto Fees.den
-    let fees ← checkedAdd64 lpFee protoFee
-    SolanaM.require (fees < netIn) E.slippage
-    let x := netIn - fees
-    let total ← checkedAdd64 effIn x
-    let out ← mulDiv64 x effOut total
-    SolanaM.require (out > 0 && out < resOut) E.slippage
-    let c ← mulDiv64 lpFee comp 10000
-    let newIn ← checkedAdd64 resIn (x + c)
-    return (out, newIn, resOut - out, lpFee - c, protoFee)
-  else
-    let total ← checkedAdd64 effIn netIn
-    let gross ← mulDiv64 netIn effOut total
-    SolanaM.require (gross > 0 && gross < resOut) E.slippage
-    let lpFee ← mulDiv64Ceil gross lp Fees.den
-    let protoFee ← mulDiv64Ceil gross proto Fees.den
-    let fees ← checkedAdd64 lpFee protoFee
-    SolanaM.require (fees < gross) E.slippage
-    let c ← mulDiv64 lpFee comp 10000
-    let newIn ← checkedAdd64 resIn netIn
-    return (gross - fees, newIn, resOut - gross + c, lpFee - c, protoFee)
+  SolanaM.require (effIn > 0 && effOut > 0 && comp <= 10000) E.math
+  if feeOnInput then swapIn resIn resOut effIn effOut netIn lp proto comp
+  else swapOut resIn resOut effIn effOut netIn lp proto comp
+
+/-- The liquidity `n` of a side with reserve `res` pays for (none needed of a side with no reserve). -/
+def shareOf (n liq res : UInt64) : SolanaM UInt64 :=
+  if res > 0 then mulDiv n liq res else pure 0xFFFFFFFFFFFFFFFF
 
 /-- Liquidity for amounts `nA`, `nB` that reached the vaults, in a pool with reserves `resA`, `resB` and liquidity
 `liq`: as much as the scarcer side pays for (a side with no reserve pays nothing), at least `minL`, and what each
 side costs, rounded up (never above what arrived). -/
 def addStep (nA nB resA resB liq minL : UInt64) : SolanaM (UInt64 × UInt64 × UInt64) := do
   SolanaM.require (liq > 0 && (resA > 0 || resB > 0)) E.math
-  let sA ← if resA > 0 then mulDiv64 nA liq resA else pure 0xFFFFFFFFFFFFFFFF
-  let sB ← if resB > 0 then mulDiv64 nB liq resB else pure 0xFFFFFFFFFFFFFFFF
+  let sA ← shareOf nA liq resA
+  let sB ← shareOf nB liq resB
   let dl := if sA <= sB then sA else sB
   SolanaM.require (dl > 0 && dl >= minL) E.slippage
-  let payA ← mulDiv64Ceil dl resA liq
-  let payB ← mulDiv64Ceil dl resB liq
+  let payA ← mulDivCeil dl resA liq
+  let payB ← mulDivCeil dl resB liq
   SolanaM.require (payA <= nA && payB <= nB) E.math
   return (dl, payA, payB)
 
 /-- What `dl` of `liq` liquidity takes from reserves `resA`, `resB`: its share, rounded down, at least `minA`, `minB`. -/
 def removeStep (dl resA resB liq minA minB : UInt64) : SolanaM (UInt64 × UInt64) := do
   SolanaM.require (dl > 0 && dl <= liq) E.math
-  let outA ← mulDiv64 dl resA liq
-  let outB ← mulDiv64 dl resB liq
+  let outA ← mulDiv dl resA liq
+  let outB ← mulDiv dl resB liq
   SolanaM.require (outA >= minA && outB >= minB) E.slippage
   return (outA, outB)
 
@@ -362,6 +374,30 @@ def removeStep (dl resA resB liq minA minB : UInt64) : SolanaM (UInt64 × UInt64
   else
     let k := if freq == 0 then periods else (let q := (now - cliff) / freq; if q < periods then q else periods)
     cliffAmt + k * per
+
+/-- A lock of `permAdd` for ever and `vest` to vest, from a position's `unlocked` liquidity (`perm` locked for ever,
+`vested` vesting): whether it may happen (something to lock, no more than is unlocked, no second vesting while one
+runs, no overflow) and the three amounts after. Locked liquidity only ever comes from unlocked liquidity. -/
+@[inline] def lockStep (unlocked perm vested permAdd vest : UInt64) : Bool × UInt64 × UInt64 × UInt64 :=
+  let total := permAdd + vest
+  let ok := total >= permAdd && total > 0 && total <= unlocked && (vest == 0 || vested == 0) &&
+    perm + permAdd >= perm && vested + vest >= vested
+  (ok, unlocked - total, perm + permAdd, vested + vest)
+
+/-- Vesting: of `vested` liquidity, with `done` released so far and `r` released by now, what moves to the unlocked
+liquidity: (released so far, vesting, unlocked) after. Liquidity locked for ever is not an argument: nothing here
+can touch it. -/
+@[inline] def vestStep (vested unlocked done r : UInt64) : UInt64 × UInt64 × UInt64 :=
+  if r <= done then (done, vested, unlocked)
+  else
+    let step := if r - done < vested then r - done else vested
+    (done + step, vested - step, unlocked + step)
+
+/-- May the holder of a position adjust its pool? Only if the pool was opened adjustable (`flag`), none of its
+liquidity is locked for ever (`poolPerm`), none of the position's is locked or vesting, and the position's unlocked
+liquidity is all of the pool's (`liq`): then no one else has any. -/
+@[inline] def adjustOk (flag : UInt8) (poolPerm qPerm qVested qUnlocked liq : UInt64) : Bool :=
+  flag == 1 && poolPerm == 0 && qPerm == 0 && qVested == 0 && qUnlocked == liq
 
 /-! ## Position bookkeeping -/
 
@@ -391,12 +427,10 @@ its pending fees; its checkpoints moved to now. Call before its liquidity change
   if vested == 0 then return ()
   let r := released (← loadU64 q qCliff) (← loadU64 q qFreq) (← loadU64 q qCliffAmt) (← loadU64 q qPer)
     (← loadU64 q qPeriods) now
-  let done ← loadU64 q qReleased
-  if r <= done then return ()
-  let step := if r - done < vested then r - done else vested
-  storeU64 q qReleased (done + step)
-  storeU64 q qVested (vested - step)
-  storeU64 q qUnlocked ((← loadU64 q qUnlocked) + step)
+  let (done, vested', unlocked') := vestStep vested (← loadU64 q qUnlocked) (← loadU64 q qReleased) r
+  storeU64 q qReleased done
+  storeU64 q qVested vested'
+  storeU64 q qUnlocked unlocked'
 
 /-- `fee` of one token (accumulator at `accOff`, owed counter at `owedOff`) for the positions of `liq` liquidity. -/
 @[noinline] def creditLp (d : Ptr) (accOff owedOff fee liq : UInt64) : SolanaM Unit := do
@@ -749,8 +783,8 @@ the pool's mints and vaults. Returns the first extra account's entry. -/
   let q := AccountView.dataPtr position
   -- only an adjustable pool, only by the holder of all of its liquidity, none of it locked
   SolanaM.require ((← loadU8 d pAdjust) == 1) E.notAdjustable
-  SolanaM.require ((← loadU64 d pPerm) == 0 && (← loadU64 q qPerm) == 0 && (← loadU64 q qVested) == 0) E.locked
-  SolanaM.require ((← loadU64 q qUnlocked) == (← loadU64 d pLiq)) E.notAdjustable
+  SolanaM.require (adjustOk (← loadU8 d pAdjust) (← loadU64 d pPerm) (← loadU64 q qPerm) (← loadU64 q qVested)
+    (← loadU64 q qUnlocked) (← loadU64 d pLiq)) E.locked
   requireSolvent d (← acct a0 7) (← acct a0 8)
   adjustSide a0 pool pResA (← loadU64 ix 1) 5 7 9 11 pDecA extras nA
   adjustSide a0 pool pResB (← loadU64 ix 9) 6 8 10 12 pDecB extrasB nB
@@ -786,12 +820,10 @@ the pool's mints and vaults. Returns the first extra account's entry. -/
   SolanaM.require (periods <= 65535) E.badParams
   let perAll ← mulDiv64 per periods 1
   let vest ← checkedAdd64 cliffAmt perAll
-  let total ← checkedAdd64 perm vest
   let unlocked ← loadU64 q qUnlocked
-  SolanaM.require (total > 0 && total <= unlocked) E.locked
+  let (ok, unlocked', perm', vested') := lockStep unlocked (← loadU64 q qPerm) (← loadU64 q qVested) perm vest
+  SolanaM.require ok E.locked
   if vest > 0 then
-    -- one vesting schedule at a time
-    SolanaM.require ((← loadU64 q qVested) == 0) E.locked
     let cliff := if cliff0 == 0 then now else cliff0
     SolanaM.require (cliff >= now && (periods == 0 || (freq > 0 && per > 0)) && (cliff > now || periods > 0)) E.badParams
     storeU64 q qCliff cliff
@@ -800,10 +832,10 @@ the pool's mints and vaults. Returns the first extra account's entry. -/
     storeU64 q qPer per
     storeU64 q qPeriods periods
     storeU64 q qReleased 0
-    storeU64 q qVested vest
-  storeU64 q qPerm ((← loadU64 q qPerm) + perm)
-  storeU64 d pPerm ((← loadU64 d pPerm) + perm)
-  storeU64 q qUnlocked (unlocked - total)
+  storeU64 q qVested vested'
+  storeU64 q qPerm perm'
+  storeU64 d pPerm (← checkedAdd64 (← loadU64 d pPerm) perm)
+  storeU64 q qUnlocked unlocked'
 
 /-- ClaimProtocol: the protocol fee of one token (`side` 0: A, 1: B) to the fee destination: a token account of the
 mint whose owner is the key `(w0, w1, w2, w3)` this build pins. Anyone may send it. -/
