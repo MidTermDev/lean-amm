@@ -1,5 +1,10 @@
 // The market page: pools from Lean AMM's backend (or the chain), quotes with the program's own formulas
-// (amm.js), every transaction handed to the user's wallet to sign. No key, no platform fee.
+// (amm.js and v2.js). Every transaction goes to the connected wallet for approval.
+import * as next from "./v2bridge.js";
+import { setupV2 } from "./v2page.js";
+import { supportsV1,launchpad } from "./v2launchpad.js";
+import { verifyV1 } from "./v2wire.js";
+
 
 import { Buffer } from "buffer";
 import { Connection, PublicKey } from "@solana/web3.js";
@@ -27,7 +32,8 @@ const settings = {
   slip: Number(store.get("amm.slip", 50)), // hundredths of a percent
   prio: Number(store.get("amm.prio", 20000)),
 };
-const rpcUrl = () => settings.rpc || (API ? API + "/rpc" : absolute(cfg.rpc || "/api/rpc"));
+const rpcUrl = () => settings.rpc || (next.live ? absolute(cfg.rpc || "/api/rpc") :
+  API ? API + "/rpc" : absolute(cfg.rpc || "/api/rpc"));
 if (!Number.isSafeInteger(settings.slip) || settings.slip < 1 || settings.slip > 5000) settings.slip = 50;
 if (!Number.isSafeInteger(settings.prio) || settings.prio < 0) settings.prio = 20000;
 const validReader = s => {
@@ -110,6 +116,7 @@ const askWallet = () => { showWallets(); $("walletDialog").showModal(); };
 
 function onWallet() {
   detachWallet?.();
+  next.forgetWallet();
   detachWallet = wallet?.features["standard:events"]?.on("change", (event) => {
     if (!event.accounts || event.accounts.some(a => a.address === account?.address)) return;
     wallet = account = user = null;
@@ -127,16 +134,25 @@ function onWallet() {
   reviewed = null;
   $("reviewDialog").close();
   render();
-  Promise.allSettled([refreshBalances(),loadUnstakes()]).then(render);
+  Promise.allSettled([refreshBalances(),loadUnstakes(),next.sync(connection,user).then(refreshBalances)]).then(render);
 }
 
-async function walletSign(tx, check) {
-  const bytes = tx.serialize({ requireAllSignatures: false, verifySignatures: false });
-  const [out] = await wallet.features["solana:signTransaction"].signTransaction({ transaction: bytes, account, chain });
+async function walletSign(tx, check, onRejected) {
+  const versionOne=tx instanceof Uint8Array;
+  if (versionOne && !supportsV1(wallet)) throw Error("Use a wallet with Solana v1 transaction support.");
+  const bytes = versionOne ? tx.slice() : tx.serialize({ requireAllSignatures: false, verifySignatures: false });
+  let out;
+  try {
+    [out] = await wallet.features["solana:signTransaction"].signTransaction({ transaction: bytes, account, chain });
+  } catch(e) {
+    if (/reject|denied|cancel/i.test(String(e?.message || e))) onRejected?.();
+    throw e;
+  }
   check();
-  return connection.sendRawTransaction(out.signedTransaction, { maxRetries: 5, skipPreflight: false, preflightCommitment:"confirmed" });
+  const signed=versionOne ? await verifyV1(tx,out.signedTransaction) : out.signedTransaction;
+  check();
+  return connection.sendRawTransaction(signed, { maxRetries: 5, skipPreflight: false, preflightCommitment:"confirmed" });
 }
-
 let held = null;
 const heldTokens = async () => {
   const payer = user, reader = connection;
@@ -172,6 +188,7 @@ function ownAuthority(p) {
 
 async function loadPools() {
   const request = ++poolRequest;
+  const reading=next.sync(connection,user);
   let result;
   try {
     if (API && !settings.rpc) {
@@ -201,6 +218,8 @@ async function loadPools() {
     if (request !== poolRequest) return;
     readError = true;
   }
+  await reading;
+  if (request !== poolRequest) return;
   render();
   await loadStakePool().catch(() => {
     if (request === poolRequest) { stakePool = null; reserveFree = 0n; stakeError = true; }
@@ -241,6 +260,9 @@ async function refreshBalances() {
   const accs = new Set();
   for (const p of pools) { const u = amm.userAccounts(p, user); accs.add(u.a.toBase58()); accs.add(u.b.toBase58()); accs.add(u.lp.toBase58()); }
   for (const [m, info] of [[open.a, open.infoA], [open.b, open.infoB]]) if (m && info) accs.add(amm.ataOf(user, new PublicKey(m), info.owner).toBase58());
+  for(const p of [...next.state.pools,modern?.info].filter(Boolean)) {
+    for(const s of ["A","B"]) accs.add(amm.ataOf(payer,p["mint"+s],p["prog"+s]).toBase58());
+  }
   if (LSOL) accs.add(amm.ataOf(user, new PublicKey(LSOL), amm.TOKEN).toBase58());
   const keys = [...accs].map((a) => new PublicKey(a));
   const map = new Map();
@@ -314,6 +336,7 @@ function routes(from, to, amount) {
     const both = viaPools(first, second, settings.slip);
     if (both) out.push(both);
   }
+  out.push(...next.direct(from,to,amount));
   if (!stakePool || !LSOL) return out;
   if (from === SOL && to === LSOL) out.push({ kind: "stake", out: amount ? sp.depositQuote(stakePool, amount) : 0n, fee: 0, decIn: 9, decOut: 9, progIn: T, progOut: T });
   if (from === LSOL && to === SOL) {
@@ -342,17 +365,24 @@ function routes(from, to, amount) {
 
 /** Everything the swap card shows, for the current inputs. */
 function quote() {
-  const shapes = sel.to ? routes(sel.from, sel.to, null) : [];
+  // Honor an explicit v2 pool on market pages. The general Swap tab
+  // still compares all available routes for a pair.
+  const pin=next.live && !$("view-token").hidden && new URLSearchParams(location.search).get("pool");
+  const find=amount=>pin?next.direct(sel.from,sel.to,amount).filter(r=>key(r.p.address)===pin):
+    routes(sel.from,sel.to,amount);
+  const shapes = sel.to ? find(null) : [];
   const shape = shapes[0];
   const decIn = shape ? shape.decIn : (sel.from === SOL ? 9 : tokens.info(sel.from).decimals);
   const decOut = shape ? shape.decOut : (sel.to ? tokens.info(sel.to).decimals : null);
   const amount = parseUnits($("swapIn").value, decIn);
-  const all = amount && sel.to ? routes(sel.from, sel.to, amount) : shapes;
+  const all = amount && sel.to ? find(amount) : shapes;
   const best = amount ? all.reduce((b, r) => (!b || r.out > b.out ? r : b), null) : shape;
   const short = amount && !best ? all.short : null; // a sale for SOL that lSOL's instant reserve can't pay
   const out = best && amount ? best.out : 0n;
   let impact = 0, spot = null;
-  if (best) {
+  if (best?.kind==="v2") {
+    spot=next.spot(best); impact=next.impact(best,amount);
+  } else if (best) {
     spot = routeRate(best,settings.slip,stakePool);
     if (spot && amount && out) impact = Math.max(0, 1 - ratio(out, decOut, amount, decIn) / spot);
   }
@@ -365,6 +395,7 @@ function quote() {
 /** The transaction for a quote's route. */
 async function buildSwap(q, previousStake) {
   const b = q.best, payer = user, priority = settings.prio;
+  if (b.kind==="v2") return next.swap(connection,payer,q,priority);
   const current = await refreshTrade(connection, program, q, previousStake);
   if (b.kind === "amm") return amm.swapTx(program, b.p, payer, b.aToB, q.amount, q.min, priority);
   if (b.kind === "hop") return amm.swap2Tx(program, b.p, b.aToB, b.p2, b.aToB2, payer, q.amount, b.mid, q.min, priority);
@@ -376,7 +407,7 @@ async function buildSwap(q, previousStake) {
 /** How far below lSOL's own value an lSOL → SOL trade on the market pays (0 when it isn't one). */
 function lsolDiscount(q) {
   if (!stakePool || !q.best || sel.to !== SOL || !q.amount || !q.out) return 0;
-  const lsol = q.best.kind === "amm" && sel.from === LSOL ? q.amount : q.best.kind === "hop" && q.best.via === LSOL ? q.best.mid : 0n;
+  const lsol = ["amm","v2"].includes(q.best.kind) && sel.from === LSOL ? q.amount : q.best.kind === "hop" && q.best.via === LSOL ? q.best.mid : 0n;
   if (!lsol) return 0;
   const worth = sp.withdrawQuote({ ...stakePool, solWithdrawalFee: { numerator: 0n, denominator: 0n } }, lsol);
   return worth ? 1 - Number(q.out) / Number(worth) : 0;
@@ -419,7 +450,18 @@ function renderSwap() {
   } else { $("rateBtn").innerHTML = ""; $("impactLine").textContent = ""; }
 
   let facts = "";
-  if (q.best) {
+  const isV2=q.best?.kind==="v2";
+  if(modern) {
+    $("vSwapInfo").hidden=!isV2;
+    const info=isV2?next.warnings(q.best.p):"";
+    if($("vSwapInfo").dataset.pool!==key(q.best?.p?.address||"") || $("vSwapInfo").dataset.last!==info) {
+      $("vSwapInfo").dataset.pool=key(q.best?.p?.address||""); $("vSwapInfo").dataset.last=info;
+      $("vSwapInfo").innerHTML=info;
+    }
+  }
+  if(isV2) {
+    facts=next.swapFacts(q,fact)+fact("Slippage tolerance",settings.slip/100+"%");
+  } else if (q.best) {
     const b = q.best, cp = b.p;
     const poolLink = (x) => `<a href="${solscan("account", x.address.toBase58())}" target="_blank" rel="noopener">${tokens.short(x.address)}</a>`;
     if (q.amount && q.out) {
@@ -452,7 +494,7 @@ function renderSwap() {
       : b.kind === "hop" ? `${esc(sym(sel.from))} → ${esc(sym(b.via))} → ${esc(sym(sel.to))} · ${poolLink(cp)}, ${poolLink(b.p2)}`
       : b.kind === "buy" ? `SOL staked into lSOL, then the lSOL / ${esc(sym(sel.to))} pool · ${poolLink(cp)}`
       : `The ${esc(sym(sel.from))} / lSOL pool · ${poolLink(cp)}, then the lSOL withdrawn as SOL`;
-    facts += fact("Route", route_);
+    facts += fact("Route", (next.live && cp ? "V1 · " : "") + route_);
     if (stakePool && !["amm","hop"].includes(b.kind)) facts += fact("lSOL rate", `1 lSOL = ${sp.rate(stakePool).toFixed(6)} SOL`);
   }
   $("swapFacts").innerHTML = facts;
@@ -468,7 +510,7 @@ function renderSwap() {
   else if (!q.amount) label = "Enter an amount";
   else if (q.amount > q.bal) label = `Insufficient ${sym(sel.from)}`;
   else if (!q.out || !q.min) label = "Amount too small";
-  else if (q.best.kind === "amm" && lsolDiscount(q) > 0.03) { ok = true; danger = true; label = `Sell ${(lsolDiscount(q) * 100).toFixed(1)}% below lSOL's value`; }
+  else if (["amm","v2"].includes(q.best.kind) && lsolDiscount(q) > 0.03) { ok = true; danger = true; label = `Sell ${(lsolDiscount(q) * 100).toFixed(1)}% below lSOL's value`; }
   else { ok = true; danger = q.impact > 0.15; label = danger ? "Swap anyway (high price impact)" : q.impact > 0.05 ? "Swap (high price impact)" : "Review swap"; }
   go.textContent = label; go.disabled = !ok; go.classList.toggle("danger", danger);
 
@@ -481,35 +523,64 @@ function renderSwap() {
   else if (q.short) note.innerHTML = `Selling for SOL pays out of lSOL's instant reserve, which has ${reserveSol()} SOL until it refills ${inHours(epochHoursLeft())}. <a href="#" id="sellForLsol">Sell for lSOL instead</a> (worth ${fmt(sp.withdrawQuote(stakePool, q.short.lsol), 9, 4)} SOL), then unstake after cooldown.`;
   else if (disc > 0.01 && q.best.kind === "hop") note.innerHTML = `<span class="warn">Routed through the SOL / lSOL market, which pays ${(disc * 100).toFixed(1)}% less than lSOL is worth.</span> <a href="#" id="sellForLsol">Sell for lSOL instead</a> (worth ${fmt(sp.withdrawQuote(stakePool, q.best.midOut), 9, 4)} SOL), then unstake after cooldown.`;
   else if (disc > 0.01) note.innerHTML = `<span class="warn">This market pays ${(disc * 100).toFixed(1)}% less than your lSOL is worth.</span> <a href="#stake" id="toUnstake">Unstake after cooldown</a>: ${fmt(sp.stakeWithdrawQuote(stakePool, q.amount), 9, 4)} SOL, ready ${inHours(epochHoursLeft())}.`;
+  else if (sel.to && !q.best && !$("view-token").hidden && new URLSearchParams(location.search).has("pool")) note.innerHTML = 'This launch pool has no active route for the selected pair. <a href="#swap">Compare all routes →</a>';
   else if (sel.to && !q.best) note.innerHTML = `No pool trades ${esc(sym(sel.from))} for ${esc(sym(sel.to))} yet. <a href="#create" id="openThis">Open a pool</a>.`;
   else if (sel.to && !tokens.info(sel.to).verified) note.innerHTML = `<span class="warn">${esc(sym(sel.to))} isn't verified by Jupiter.</span> Check the mint <a href="${solscan("token", sel.to)}" target="_blank" rel="noopener">${tokens.short(sel.to)}</a> is the token you mean.`;
   else note.textContent = "";
   if ($("sellForLsol")) $("sellForLsol").onclick = (e) => { e.preventDefault(); sel.to = LSOL; renderSwap(); };
   if ($("toUnstake")) $("toUnstake").onclick = () => { stake.dir = "out"; $("stIn").value = $("swapIn").value; };
   const link = $("openThis");
-  if (link) link.onclick = () => { open.a = sel.from; open.b = sel.to; refreshOpenMints().then(renderOpen); };
+  if (link) link.onclick = () => { if(modern) return modern.openPair(sel.from,sel.to); open.a = sel.from; open.b = sel.to; refreshOpenMints().then(renderOpen); };
 }
 
 // ------------------------------------------------------------------ rendering: pools
 
+function renderV2Row(p) {
+  const id=key(p.address), a=esc(sym(p.mintA)), b=esc(sym(p.mintB));
+  const tvl=tvlOf(p), positions=next.owned(p);
+  const qty=positions.reduce((sum,x)=>sum+x.unlocked+x.vesting+x.permanent,0n);
+  const price=p.resA+p.virtA && p.resB+p.virtB?
+    "1 "+a+" ≈ "+num(ratio(p.resB+p.virtB,p.decB,p.resA+p.virtA,p.decA))+" "+b:"Empty";
+  const share=positions.length && p.liquidity ? (100*Number(qty)/Number(p.liquidity)).toLocaleString("en-US",{maximumFractionDigits:5})+"%":"–";
+  const enabled=p.active && p.liquidity && !p.blocked && !p.impaired;
+  const status=p.impaired?"Impaired vault":p.blocked?"Unavailable":!p.liquidity?"Empty":!p.active?"Scheduled":p.adjustable?"Adjustable · effectively unlocked":p.hooks?"Transfer hook":p.dynamic?"Dynamic fee":p.schedule?"Scheduled fee":"";
+  const blocked=p.impaired||p.adjustable||p.blocked;
+  return `<div class="prow v-row">
+    <div class="pair"><span class="pairicons">${icon(tokens.info(p.mintA))}${icon(tokens.info(p.mintB))}</span>
+      <div><b>${a} / ${b} <span class="chip v-tag">V2 · ${next.pct(p.rate)}</span></b>
+        <small><a target="_blank" rel="noopener" href="${solscan("account",id)}">${tokens.short(id)}</a></small>
+        ${status?`<small class="${blocked?"bad":"warn"}">${esc(status)}</small>`:""}
+        ${p.adjustable && !status.startsWith("Adjustable")?'<small class="bad">Adjustable · effectively unlocked</small>':""}</div></div>
+    <div class="num"><span class="k">Liquidity</span>${tvl && !p.impaired?dollars(tvl):"–"}</div>
+    <div class="num"><span class="k">Price</span>${price}</div>
+    <div class="num v-pair-reserves"><span class="k">Reserves</span>${fmt(p.resA,p.decA,4)} ${a}<br>${fmt(p.resB,p.decB,4)} ${b}</div>
+    <div><span class="k">Your share</span>${positions.length?`<span class="chip mine">${share}</span>`:"–"}</div>
+    <div class="acts">${enabled?`<button class="act" type="button" data-vswap="${id}">Swap</button>`:""}
+      <button class="act primary" type="button" data-vpool="${id}">${positions.length?"Manage":blocked||p.positionBlocked?"Details":"Liquidity"}</button></div>
+  </div>`;
+}
+
 function renderPools() {
   const q = $("poolSearch").value.trim().toLowerCase();
   $("fAll").setAttribute("aria-pressed", !sel.mine); $("fMine").setAttribute("aria-pressed", sel.mine);
-  const total = pools.reduce((s, p) => s + tvlOf(p), 0);
+  const combined=modern?[...next.state.pools,...pools].sort((a,b)=>tvlOf(b)-tvlOf(a)):pools;
+  const total = combined.reduce((s, p) => s + (p.impaired?0:tvlOf(p)), 0);
+  if(modern) $("statNew").textContent=next.state.status==="ready"?next.state.pools.length.toLocaleString("en-US"):"–";
   $("poolsStatus").hidden = !readError;
   if (readError) $("poolsStatus").innerHTML = (pools.length ? "Showing the last available pools. " : "Pool reader unavailable. ") + '<button type="button" id="retryPools">Try again</button>';
   if ($("retryPools")) $("retryPools").onclick = loadPools;
-  $("statPools").textContent = !loadedOnce ? "–" : pools.length.toLocaleString("en-US");
+  $("statPools").textContent = !loadedOnce && !combined.length ? "–" : combined.length.toLocaleString("en-US");
   $("statTvl").textContent = total ? dollars(total) : "–";
-  const rows = pools.filter((p) => (!sel.mine || lpHeld(p) > 0n) && (!q ||
+  const rows = combined.filter((p) => (!sel.mine || (p.version===2 ? next.owned(p).length : lpHeld(p)>0n)) && (!q ||
     [sym(p.mintA), sym(p.mintB), tokens.info(p.mintA).name, tokens.info(p.mintB).name, p.mintA.toBase58(), p.mintB.toBase58(), p.address.toBase58()]
       .some((s) => (s || "").toLowerCase().includes(q))));
   if (!rows.length) {
-    $("poolList").innerHTML = `<div class="empty-state">${readError && !pools.length ? "Retrying the connection…" : !loadedOnce ? "Loading pools…" : sel.mine && !user ? '<button type="button" data-wallet>Connect wallet to view positions</button>' : q ? 'No matching pools. <button type="button" data-clear>Clear search</button>' : sel.mine ? 'No LP tokens found. <button type="button" data-all>Browse all pools</button>' : "No pools yet. Open the first one."}</div>`;
+    $("poolList").innerHTML = `<div class="empty-state">${readError && !pools.length ? "Retrying the connection…" : !loadedOnce ? "Loading pools…" : sel.mine && !user ? '<button type="button" data-wallet>Connect wallet to view positions</button>' : q ? 'No matching pools. <button type="button" data-clear>Clear search</button>' : sel.mine ? 'No positions found. <button type="button" data-all>Browse all pools</button>' : "No pools yet. Open the first one."}</div>`;
     return;
   }
   const head = `<div class="prow headrow"><span>Pool</span><span>Liquidity</span><span>Price</span><span>Reserves</span><span>Your share</span><span></span></div>`;
   $("poolList").innerHTML = head + rows.map((p) => {
+    if(p.version===2) return renderV2Row(p);
     const k = p.address.toBase58();
     const ia = tokens.info(p.mintA), ib = tokens.info(p.mintB);
     const tvl = tvlOf(p);
@@ -520,7 +591,7 @@ function renderPools() {
     const h = lpHeld(p);
     const share = h > 0n && p.shares > 0n ? `<span class="chip mine">${((Number(h) / Number(p.shares)) * 100).toPrecision(3)}%</span>` : `<span style="color:var(--ink-3)">–</span>`;
     return `<div class="prow">
-      <div class="pair"><span class="pairicons">${icon(ia)}${icon(ib)}</span><div><b>${esc(sym(p.mintA))} / ${esc(sym(p.mintB))} <span class="chip">${p.fee / 100}%</span>${launch}</b><small><a href="${solscan("account", p.address.toBase58())}" target="_blank" rel="noopener">${tokens.short(p.address)}</a></small></div></div>
+      <div class="pair"><span class="pairicons">${icon(ia)}${icon(ib)}</span><div><b>${esc(sym(p.mintA))} / ${esc(sym(p.mintB))} <span class="chip">${modern?"V1 · ":""}${p.fee / 100}%</span>${launch}</b><small><a href="${solscan("account", p.address.toBase58())}" target="_blank" rel="noopener">${tokens.short(p.address)}</a></small></div></div>
       <div class="num"><span class="k">Liquidity</span>${tvl ? dollars(tvl) : "–"}</div>
       <div class="num"><span class="k">Price</span>${price}</div>
       <div class="num" style="font-size:14px"><span class="k">Reserves</span>${fmt(p.resA, p.decA, 2)} ${esc(sym(p.mintA))}<br>${fmt(p.resB, p.decB, 2)} ${esc(sym(p.mintB))}</div>
@@ -659,7 +730,12 @@ function renderOpen() {
   if (!user) go.disabled = false;
 }
 
-function render() { if (activeTx) return; renderSwap(); renderPools(); renderManage(); renderOpen(); renderLaunch(); renderStake(); renderFeed(); }
+function render() {
+  if (activeTx) return;
+  modern?.renderStatus(); renderSwap(); renderPools(); renderManage();
+  if (!modern) renderOpen();
+  renderLaunch(); renderStake(); renderFeed();
+}
 
 // ------------------------------------------------------------------ views (#swap, #pools, #create)
 
@@ -678,7 +754,7 @@ function showView() {
     else a.removeAttribute("aria-current");
   }
   document.title = ({swap:"Swap", token:"Token", stake:"Stake", launch:"Launchpad", pools:"Pools", create:"New pool"})[v] + " · Lean AMM";
-  if (v === "create" && !open.infoA) refreshOpenMints().then(renderOpen);
+  if (v === "create" && !modern && !open.infoA) refreshOpenMints().then(renderOpen);
   scrollTo({ top: 0 });
 }
 addEventListener("hashchange", showView);
@@ -695,6 +771,13 @@ function toast(title, text = "", kind = "", link = null, keep = false) {
   const holder = $("toasts");
   const dialog = document.querySelector("dialog[open]");
   if (holder.parentElement !== (dialog || document.body)) (dialog || document.body).append(holder);
+  if (!keep) {
+    const dismiss=document.createElement("button");
+    dismiss.type="button";dismiss.className="dismiss";
+    dismiss.textContent="×";dismiss.setAttribute("aria-label","Dismiss message");
+    dismiss.onclick=()=>t.remove();
+    t.append(dismiss);
+  }
   holder.append(t);
   if (!keep) setTimeout(() => t.remove(), kind === "bad" ? 12000 : 8000);
   return t;
@@ -720,7 +803,7 @@ async function run(button, label, build, after) {
       check();
       button.textContent = "Check your wallet…";
       busy.querySelector(":scope > span").textContent = "Waiting for your wallet to sign";
-      sent = await walletSign(tx, check);
+      sent = await walletSign(tx, check, built.onRejected);
       button.textContent = "Confirming…";
       busy.querySelector(":scope > span").textContent = "Waiting for network confirmation";
       return sent;
@@ -792,11 +875,38 @@ $("swapGo").onclick = () => {
     address("Pay mint",sel.from) + (midMint ? address("Via mint",midMint) : "") + address("Receive mint",sel.to) +
     (wrapped ? fact("Wrapped SOL", "Closes your associated WSOL account and returns its full balance as SOL.") : "") +
     fact("Network", "Solana mainnet · real funds") + fact("Wallet",esc(tokens.short(user)));
+  if(modern){
+    const show=q.best.kind==="v2";
+    $("vRiskReview").hidden=$("vRiskLabel").hidden=!show;
+    $("vRiskReview").innerHTML=show?next.warnings(q.best.p,true):"";
+    $("vRiskConsent").checked=false;
+    $("rvGo").disabled=show;
+    const snapshot=reviewed;
+    snapshot.simulating=show && q.best.p.hooks;
+    $("vRiskConsent").disabled=snapshot.simulating;
+    $("vRiskConsent").onchange=()=>{
+      $("rvGo").disabled=snapshot.simulating||!$("vRiskConsent").checked;
+    };
+    if(snapshot.simulating) {
+      $("vRiskReview").insertAdjacentHTML("afterbegin",'<p id="vHookReceipt" class="v-message" role="status">Simulating both token transfers…</p>');
+      next.swap(connection,user,q,settings.prio).then(built=>{
+        if(reviewed!==snapshot || !$("reviewDialog").open) return;
+        const results=built.hookSimulation;
+        if(!results) throw Error("Transfer verification unavailable");
+        snapshot.simulation=results; snapshot.simulating=false;
+        $("vHookReceipt").textContent="Simulation at slot "+results.slot+" spent "+plain(results.spent,q.decIn)+" "+sym(snapshot.from)+" and received "+plain(results.received,q.decOut)+" "+sym(snapshot.to)+".";
+        $("vRiskConsent").disabled=false;
+      }).catch(e=>{
+        if(reviewed===snapshot && $("vHookReceipt")) $("vHookReceipt").textContent=next.reason(e);
+      });
+    }
+  }
   $("rvGo").classList.toggle("danger", q.impact > 0.15);
   $("rvGo").textContent = q.impact > 0.15 ? "Confirm anyway" : "Confirm swap";
   $("reviewDialog").showModal();
 };
 $("rvGo").onclick = () => {
+  if (reviewed?.q.best.kind==="v2" && (reviewed.simulating || !$("vRiskConsent").checked)) return;
   $("reviewDialog").close();
   const r = reviewed; reviewed = null;
   if (!r) return;
@@ -805,7 +915,12 @@ $("rvGo").onclick = () => {
     toast("Review again", "The wallet, network settings or token pair changed.", "bad"); return;
   }
   const verb = b.kind === "stake" ? "Stake" : b.kind === "unstake" ? "Unstake" : "Swap";
-  run($("swapGo"), `${verb} ${sym(r.from)} → ${sym(r.to)}`, () => buildSwap(q, r.stake), () => { $("swapIn").value = ""; });
+  run($("swapGo"), `${verb} ${sym(r.from)} → ${sym(r.to)}`, async () => {
+    const built=await buildSwap(q,r.stake);
+    if (r.simulation && (!built.hookSimulation || built.hookSimulation.spent!==r.simulation.spent ||
+        built.hookSimulation.received<r.simulation.received)) throw Error("Hook simulation changed. Review again.");
+    return built;
+  }, () => { $("swapIn").value = ""; });
 };
 
 // slippage
@@ -862,6 +977,15 @@ $("poolList").onclick = (e) => {
   if (b.hasAttribute("data-wallet")) return askWallet();
   if (b.hasAttribute("data-clear")) { $("poolSearch").value = ""; renderPools(); return; }
   if (b.hasAttribute("data-all")) { sel.mine = false; renderPools(); return; }
+  if (modern && (b.dataset.vpool || b.dataset.vswap)) {
+    const p=next.state.pools.find(x=>key(x.address)===(b.dataset.vpool||b.dataset.vswap));
+    if(!p) return;
+    if(b.dataset.vpool) return modern.showPosition(p);
+    const reverse = (!p.resB && p.resA) || (p.virtB>0n && p.mode===1);
+    sel.from=key(reverse?p.mintB:p.mintA); sel.to=key(reverse?p.mintA:p.mintB);
+    $("swapIn").value="";location.hash="swap";renderSwap();
+    return;
+  }
   if (b.dataset.swap) {
     const p = poolAt(b.dataset.swap); if (!p) return;
     if (amm.isCurve(p)) { goToken(key(p.mintA)); return; }
@@ -911,6 +1035,7 @@ $("wdGo").onclick = () => {
 
 // ------------------------------------------------------------------ create actions
 
+if (!next.live) {
 $("openABtn").onclick = async () => { const m = await choose("First token", open.b || ""); if (!m) return; open.a = m; open.opened = null; await refreshOpenMints(); renderOpen(); };
 $("openBBtn").onclick = async () => { const m = await choose("Second token", open.a || ""); if (!m) return; open.b = m; open.opened = null; await refreshOpenMints(); renderOpen(); };
 $("openFlip").onclick = () => {
@@ -948,6 +1073,8 @@ $("openGo").onclick = async () => {
 };
 
 
+
+}
 
 // ------------------------------------------------------------------ staking (lSOL)
 
@@ -1096,6 +1223,65 @@ $("stGo").onclick = () => {
 
 const feed = { sort: "new" };
 const ago = (t) => { if (!t) return ""; const s = Math.max(0, Date.now() / 1000 - t); return s < 60 ? "just now" : s < 3600 ? `${Math.floor(s / 60)}m ago` : s < 86400 ? `${Math.floor(s / 3600)}h ago` : `${Math.floor(s / 86400)}d ago`; };
+// These are on-chain markets matching the launch shape. They do not establish
+// which website the creator used or whether a specific position is locked.
+function v2Markets() {
+  return next.state.pools.filter(p=>p.liquidity && !p.impaired && !p.blocked &&
+    p.virtB>0n && p.decA===6 && p.mode===1 && p.byTime && !p.infoA.mintAuthority &&
+    p.progA.equals(amm.TOKEN) && p.progB.equals(amm.TOKEN) && !p.adjustable);
+}
+function v2Market(mint) {
+  const id=new URLSearchParams(location.search).get("pool");
+  const matching=v2Markets().filter(p=>key(p.mintA)===mint);
+  if (id) return matching.find(p=>key(p.address)===id);
+  // A token may have several curves against unrelated quotes. Never order
+  // unrelated reserve units or replace a v1 market with a new quote mint.
+  return !tokenPool(mint) && matching.length===1?matching[0]:null;
+}
+function marketValue(p) {
+  const u=key(p.mintB)===LSOL?lsolUsd():tokens.info(p.mintB).usd;
+  const spot=Number(p.resB+p.virtB)/Number(p.resA+p.virtA)*10**(p.decA-p.decB);
+  const price=Number.isFinite(spot*u) && u>0?spot*u:null;
+  const cap=price && p.infoA.supply?price * Number(p.infoA.supply)/10**p.decA:null;
+  return {price,cap,spot};
+}
+function v2MarketCard(p) {
+  const t=tokens.info(p.mintA), {cap,spot}=marketValue(p);
+  return `<button class="lcard" data-trade="${key(p.mintA)}" data-market="${key(p.address)}" type="button">
+    <div class="top">${icon(t)}<span class="nm"><b>${esc(sym(p.mintA))}</b><small>${tokens.short(p.mintA)}</small></span></div>
+    <div class="row3"><span>${cap?"Supply × price":"Price"}</span><b>${cap?dollars(cap):num(spot)+" "+esc(sym(p.mintB))}</b></div>
+    <div class="row3"><span>V2 · ${p.active?next.pct(p.rate):"Scheduled"}</span><span>${fmt(p.resB,p.decB,3)} ${esc(sym(p.mintB))}</span></div>
+  </button>`;
+}
+function renderV2Market(p) {
+  const {price,cap,spot}=marketValue(p);
+  const unit=sym(p.mintB),quote=key(p.mintB);
+  if (![sel.from,sel.to].includes(quote) && !$("swapIn").value && [sel.from,sel.to].includes(tk.mint)) setTradeSide(sel.to===tk.mint);
+  tk.chart?.remove(); tk.chart=tk.series=null;
+  $("tkBond").hidden=true;
+  $("tkPrice").textContent=price?usdFmt(price):num(spot)+" "+unit;
+  $("tkChange").textContent=p.active?"V2 · current pool price":"V2 · scheduled market";
+  $("tkPx").textContent=price?usdFmt(price):num(spot)+" "+unit;
+  $("tkMcap").textContent=cap?dollars(cap):"–";
+  $("tkLiq").textContent=plain(p.resB,p.decB);
+  $("tkLiq").previousElementSibling.textContent=unit+" in pool";
+  $("tkTrades").textContent="–";
+  $("chart").innerHTML=`<div class="v-snapshot"><h3>Current pool</h3>
+    <div class="facts">${fact("Pool",`<a class="address" target="_blank" rel="noopener" href="${solscan("account",key(p.address))}">${key(p.address)}</a>`)}
+      ${fact("Tokens held",plain(p.resA,p.decA)+" "+esc(sym(p.mintA)))}
+      ${fact("Quote mint",`<a class="address" target="_blank" rel="noopener" href="${solscan("account",quote)}">${quote}</a>`)}
+      ${fact("Real reserve",plain(p.resB,p.decB)+" "+esc(unit))}
+      ${fact("Virtual quote",plain(p.virtB,p.decB)+" "+esc(unit))}
+      ${fact("Virtual tokens",plain(p.virtA,p.decA))}
+      ${fact("Swap fee",next.pct(p.rate))}
+      ${p.active?"":fact("Trading opens",esc(new Date(Number(p.activation)*1000).toLocaleString()))}</div>
+    <p class="sub">Buy with ${esc(unit)}. ${quote===LSOL?'<a href="#stake">Stake SOL to get lSOL →</a>':"Review the full quote mint before swapping."}</p>
+    <p class="sub">Only real reserves can be paid to sellers. V2 trade history is unavailable.</p>
+    <p class="sub"><a href="#swap">Compare all routes →</a></p>
+  </div>`;
+  $("tkTradeRows").innerHTML='<tr><td colspan="6">V2 trade history is unavailable.</td></tr>';
+}
+
 function launchCard(p) {
   const t = tokens.info(p.mintA), c = curveState(p) || {};
   const mcap = p.mcap ?? c.mcap, progress = p.progress ?? c.progress ?? 0;
@@ -1108,19 +1294,25 @@ function launchCard(p) {
   </button>`;
 }
 function renderFeed() {
+  const markets=v2Markets();
+  if (modern) {
+    $("vMarkets").hidden=!markets.length;
+    $("vMarketFeed").innerHTML=markets.map(v2MarketCard).join("");
+    guardIcons($("vMarketFeed"));
+  }
   const curves = pools.filter((p) => amm.isCurve(p) && key(p.mintB) === LSOL);
   const byNew = [...curves].sort((a, b) => (b.created || 0) - (a.created || 0));
   const byTop = [...curves].sort((a, b) => (b.mcap || 0) - (a.mcap || 0));
   $("lfNew").setAttribute("aria-pressed", feed.sort === "new"); $("lfTop").setAttribute("aria-pressed", feed.sort === "top");
   const list = feed.sort === "new" ? byNew : byTop;
   $("launchFeed").innerHTML = list.length ? list.map(launchCard).join("") : `<div class="empty-state">${readError ? "Launch data unavailable. Retrying…" : loadedOnce ? "No launches yet." : "Loading launches…"}</div>`;
-  $("swapStrip").hidden = !byTop.length;
-  $("stripFeed").innerHTML = byTop.slice(0, 4).map(launchCard).join("");
+  $("swapStrip").hidden = !byTop.length && !markets.length;
+  $("stripFeed").innerHTML = [...markets.slice(0,4).map(v2MarketCard),...byTop.slice(0,4).map(launchCard)].slice(0,4).join("");
   for (const root of [$("launchFeed"), $("stripFeed")]) for (const img of root.querySelectorAll(".top img")) img.onerror = () => { img.outerHTML = `<span class="ph">?</span>`; };
 }
-for (const id of ["launchFeed", "stripFeed"]) $(id).onclick = (e) => {
+for (const id of ["launchFeed", "stripFeed", ...(next.live?["vMarketFeed"]:[])]) $(id).onclick = (e) => {
   const b = e.target.closest("[data-trade]"); if (!b) return;
-  goToken(b.dataset.trade);
+  goToken(b.dataset.trade,b.dataset.market);
 };
 $("lfNew").onclick = () => { feed.sort = "new"; renderFeed(); };
 $("lfTop").onclick = () => { feed.sort = "top"; renderFeed(); };
@@ -1142,8 +1334,8 @@ function placeSwapCard(onToken) {
   if (onToken && card.parentNode !== $("tokenSwapSlot")) $("tokenSwapSlot").append(card);
   if (!onToken && card.parentNode !== swapHome.parent) swapHome.parent.insertBefore(card, swapHome.next);
 }
-function goToken(mint) {
-  history.pushState(null, "", `?t=${mint}#token`);
+function goToken(mint,pool) {
+  history.pushState(null, "", `?t=${mint}${pool?"&pool="+pool:""}#token`);
   showView();
 }
 addEventListener("popstate", showView);
@@ -1177,7 +1369,8 @@ async function tokenMeta(mint) {
 
 function setTradeSide(buy) {
   if (!tk.mint) return;
-  if (buy) { sel.from = SOL; sel.to = tk.mint; } else { sel.from = tk.mint; sel.to = SOL; }
+  const market=v2Market(tk.mint),base=market?key(market.mintB):SOL;
+  if (buy) { sel.from = base; sel.to = tk.mint; } else { sel.from = tk.mint; sel.to = base; }
   $("tkBuy").setAttribute("aria-pressed", buy); $("tkSell").setAttribute("aria-pressed", !buy);
   $("swapIn").value = ""; renderSwap();
 }
@@ -1186,7 +1379,8 @@ $("tkSell").onclick = () => setTradeSide(false);
 
 async function openToken(mint) {
   if (!mint) return;
-  const first = tk.mint !== mint || !([sel.from,sel.to].includes(mint) && [sel.from,sel.to].includes(SOL));
+  const market=v2Market(mint),base=market?key(market.mintB):SOL;
+  const first = tk.mint !== mint || !([sel.from,sel.to].includes(mint) && [sel.from,sel.to].includes(base));
   tk.mint = mint;
   if (first) { setTradeSide(true); tk.candles = []; if (tk.series) tk.series.setData([]); $("tkTradeRows").innerHTML = `<tr><td colspan="6" style="color:var(--ink-3)">Loading…</td></tr>`; scrollTo({ top: 0 }); }
   await tokens.lookup([mint]).catch(() => {});
@@ -1197,7 +1391,7 @@ async function openToken(mint) {
 }
 
 function renderTokenHead() {
-  const mint = tk.mint, t = tokens.info(mint), m = tk.meta.get(mint) || {}, p = tokenPool(mint);
+  const mint = tk.mint, t = tokens.info(mint), m = tk.meta.get(mint) || {}, p = v2Market(mint)?null:tokenPool(mint);
   const sym_ = t.symbol || m.symbol || tokens.short(mint), name = t.name || m.name || "";
   const img = tokens.iconOf(t) || tokens.iconOf(t, m.image);
   const c = p ? curveState(p) : null, progress = p?.progress ?? c?.progress;
@@ -1222,9 +1416,15 @@ const usdFmt = (x) => (x == null ? "–" : x >= 1 ? "$" + x.toLocaleString("en-U
 async function refreshToken() {
   const mint = tk.mint, p = tokenPool(mint);
   const epochId = ++tk.epochId;
-  if (!p) {
+  const market=v2Market(mint);
+  $("chart").classList.toggle("market-v2",!!market);
+  $("ckInt").parentElement.hidden=!!market;
+  if (market) return renderV2Market(market);
+  $("tkLiq").previousElementSibling.textContent="lSOL in curve";
+  const requested=new URLSearchParams(location.search).get("pool");
+  if (!p || requested) {
     tk.chart?.remove(); tk.chart = tk.series = null;
-    $("chart").innerHTML = '<div class="chart-empty">' + (!loadedOnce ? "Looking for this market…" : "No pool trades this token here yet.") + '</div>';
+    $("chart").innerHTML = '<div class="chart-empty">' + (!loadedOnce ? "Looking for this market…" : requested?"This v2 market is unavailable. Check the pool address.":"No pool trades this token here yet.") + '</div>';
     for (const id of ["tkPrice","tkChange","tkMcap","tkPx","tkLiq","tkTrades"]) $(id).textContent = "–";
     $("tkBond").hidden = true;
     return;
@@ -1367,6 +1567,7 @@ function launchFields() {
 }
 
 function renderLaunch() {
+  if (pad) return pad.render();
   const f = launchFields(), virt = startReserve();
   const buy = parseUnits($("lBuy").value, 9);
   $("lBuyBal").textContent = user ? `Balance ${fmt(spendableOf(SOL, amm.TOKEN), 9)}` : "";
@@ -1412,9 +1613,10 @@ $("lImage").onchange = (e) => setLaunchImage(e.target.files[0]);
 $("lDrop").ondragover = (e) => { e.preventDefault(); $("lDrop").classList.add("over"); };
 $("lDrop").ondragleave = () => $("lDrop").classList.remove("over");
 $("lDrop").ondrop = (e) => { e.preventDefault(); $("lDrop").classList.remove("over"); setLaunchImage(e.dataTransfer.files[0]); };
-for (const id of ["lName", "lSymbol", "lDesc", "lWeb", "lX", "lTg", "lBuy"]) $(id).oninput = renderLaunch;
+for (const id of ["lName", "lSymbol", "lDesc", "lWeb", "lX", "lTg", ...(next.live?[]:["lBuy"])]) $(id).oninput = renderLaunch;
 
 $("lGo").onclick = async () => {
+  if(pad) return pad.start();
   if (!user) { askWallet(); return; }
   const f = launchFields(), virt = startReserve(), buy = parseUnits($("lBuy").value, 9);
   let mint = null;
@@ -1472,17 +1674,28 @@ $("setSave").onclick = () => {
   settings.prio = Number(fee);
   store.set("amm.rpc2", settings.rpc); store.set("amm.prio", settings.prio);
   if (changed) {
+    next.clear();
     connection = new Connection(rpcUrl(), "confirmed");
     pools = []; stakePool = null; reserveFree = 0n; epoch = null; unstakes = [];
     held = null; loadedOnce = false; balances = {sol:0n,tokens:new Map()};
     open.infoA = open.infoB = null; open.opened = null; readError = false;
-    if (!$("view-create").hidden) refreshOpenMints().then(renderOpen);
+    if (!modern && !$("view-create").hidden) refreshOpenMints().then(renderOpen);
   }
   $("settingsDialog").close();
   render();
   loadPools();
 };
+if (next.live) $("lClose").onclick=()=>{
+  $("newTokenForm").hidden=true;
+  $("newToken").setAttribute("aria-expanded","false");
+  $("newToken").focus();
+};
 $("newToken").onclick = () => {
+  if (next.live) {
+    $("newTokenForm").hidden=false;
+    $("newToken").setAttribute("aria-expanded","true");
+    renderLaunch();
+  }
   $("newTokenForm").focus({ preventScroll:true });
   $("newTokenForm").scrollIntoView({block:"start"});
 };
@@ -1497,9 +1710,30 @@ const src = cfg.source || "https://github.com/MidTermDev/lean-amm";
 $("trustSource").href = $("footSource").href = src;
 $("trustVerify").href = solscan("account", program.toBase58()) + "#programVerification";
 $("footProgram").href = solscan("account", program.toBase58());
-$("feeDocs").href = src + "#opening-a-pool-with-a-fee";
+if (!next.live) $("feeDocs").href = src + "#opening-a-pool-with-a-fee";
 
 // ------------------------------------------------------------------ start
+
+const io = {
+  esc, fact, choose, tokenButton, toast, run, num, api:API,
+  balances:refreshBalances, balance:spendableOf, account:id=>solscan("account",id),
+  get user(){return user;},get priority(){return settings.prio;},get slip(){return settings.slip;},
+  get connection(){return connection;},get supportsV1(){return supportsV1(wallet);},
+  get image(){return launchImage;},connect:askWallet,fields:launchFields,reserve:startReserve,
+  openMarket(mint,pool){
+    $("newTokenForm").hidden=true;
+    $("newToken").setAttribute("aria-expanded","false");
+    goToken(mint,pool);
+  },
+  reset(){
+    launchImage=null;
+    for(const id of ["lName","lSymbol","lDesc","lWeb","lX","lTg","lImage","lManual"]) $(id).value="";
+    $("lPreview").outerHTML='<span class="ph" id="lPreview">+</span>';
+    $("lLegacy").checked=false; $("lLock").checked=true; $("lFee").value="0.3";
+  }
+};
+const modern=setupV2(io);
+const pad=modern ? launchpad(io,modern) : null;
 
 showView();
 render();

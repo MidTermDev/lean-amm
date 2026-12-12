@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { PublicKey, Transaction } from "@solana/web3.js";
 import { address, program, owner, examplePool, serialize } from "./accounts.mjs";
 import * as amm from "../src/amm.js";
+import { V2_ENABLED } from "../src/v2deployment.js";
 import { TRUSTED } from "../src/tokens.js";
 const { chromium } = await import(process.env.BROWSER_DRIVER || "playwright");
 process.chdir(fileURLToPath(new URL("../", import.meta.url)));
@@ -35,6 +36,7 @@ const methods=new Set();
 function rpc(method,params) {
   methods.add(method);
   switch(method) {
+    case "getGenesisHash":return "unavailable";
     case "getAccountInfo":return ctxValue(null);
     case "getProgramAccounts":return [];
     case "getTokenAccountsByOwner":return ctxValue([]);
@@ -60,7 +62,7 @@ try {
    const path=url.pathname;
    const json=(value,status=200)=>route.fulfill({status,json:value});
    if(path==="/config.js"||path==="/s/config.js")return route.fulfill({contentType:"application/javascript",body:"window.LEAN_AMM="+JSON.stringify(data)});
-   if(path==="/backend/rpc"&&req.method()==="POST"){
+   if((path==="/backend/rpc"||path==="/api/rpc")&&req.method()==="POST"){
      const {id,method,params}=req.postDataJSON();
      try { return json({jsonrpc:"2.0",id,result:rpc(method,params)}); } catch {return json({},400);}
    }
@@ -144,13 +146,25 @@ try {
  assert.equal(await page.locator("#presalePath").getAttribute("href"),"https://launch.leanclient.app/");
  await fits();await click("newToken");
  assert(await page.evaluate(()=>document.activeElement.id==="newTokenForm"));
+ if(V2_ENABLED){
+   await click("lClose");
+   assert(!await page.locator("#newTokenForm").isVisible());
+   assert.equal(await page.locator("#newToken").getAttribute("aria-expanded"),"false");
+   await click("newToken");await visible("#lName");
+ }
  await page.locator("[data-view='pools']").click();await page.locator('a[href="#create"]').first().click();
+ if (V2_ENABLED) {
+   await visible("#vCheck");
+   assert(await page.locator("#vOpen").isDisabled());
+   assert.equal(await page.locator("#openGo").count(),0);
+ } else {
  await click("openBBtn");await page.locator('#pickPopular [data-mint="'+usdc+'"]').click();
  await fill("openAmtA","1");await fill("openAmtB","4");await visible("#openPrice");
+ }
  await click("settings");await fill("setRpc","invalid");await click("setSave");await visible("#setError");
  await page.keyboard.press("Escape");await click("theme");
  stage="docs";
- await page.goto(base+"/docs#swaps");assert.equal(await page.locator("article section").count(),12);
+ await page.goto(base+"/docs#swaps");assert.equal(await page.locator("article section").count(),V2_ENABLED?17:12);
  assert.equal(await text("exampleMin"),"39.288889 B");
  await page.locator("#tradeSize").press("End");assert.notEqual(await text("exampleMin"),"39.288889 B");
  await click("resetTrade");assert.equal(await text("exampleResult"),"39.486321 B");
@@ -159,7 +173,15 @@ try {
  stage="agents";
  await page.goto(base+"/agents");await click("copyServer");assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),"https://amm.leanclient.app/mcp");
  await page.locator(".codeframe button").first().click();assert.match(await page.evaluate(()=>navigator.clipboard.readText()),/codex mcp add/);
- assert.equal(await page.locator("article section").count(),7);
+ assert.equal(await page.locator("article section").count(),V2_ENABLED?11:7);
+ if (V2_ENABLED) {
+   const section=page.locator("#v2-launch-preview");
+   assert.match(await section.textContent(),/preview_v2_launch/);
+   await page.goto(base+"/docs#v2-launch");
+   assert.match(await page.locator("#v2-launch").textContent(), /Gentle/);
+   assert.match(await page.locator("#v2-agents").textContent(), /previewShare/);
+   await fits();
+ }
  stage="stake alias";await page.goto(base+"/stake");await visible("#view-stake");
  assert(await page.evaluate(()=>getComputedStyle(document.querySelector(".nav")).position==="sticky"));
  await fits();

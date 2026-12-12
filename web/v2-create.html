@@ -1,0 +1,75 @@
+<section id="createV2" class="v-create">
+  <a class="back" href="#pools">← Pools</a>
+  <div class="create">
+    <div class="explain">
+      <h2>Open a v2 pool</h2>
+      <p>Choose a pair, set the first price and decide how much each swap costs. The pool and your position open in one transaction.</p>
+      <ol class="instructions">
+        <li><b>Check the mints.</b> A token issuer may control fees, transfers or balances. Review the current permissions below.</li>
+        <li><b>Set the opening price.</b> Traders can act on the first price as soon as your pool activates. Depositing at the wrong ratio can cost you tokens.</li>
+        <li><b>Keep your position NFT.</b> It controls your deposits and unclaimed fees. Sending it transfers control.</li>
+      </ol>
+      <a href="/docs#v2">How v2 pools work →</a>
+    </div>
+    <div class="card panel" id="vCreator">
+      <h3>Choose the pair</h3>
+      <div class="pairpick">
+        <button class="tok" id="vA" type="button">Token A</button>
+        <button class="iconbtn" id="vFlip" type="button" aria-label="Switch token order">⇄</button>
+        <button class="tok" id="vB" type="button">Token B</button>
+      </div>
+      <div id="vCheck" class="v-message" role="status"></div>
+      <div class="v-stack" id="vForm" hidden>
+        <div class="box"><div class="row"><label for="vAmountA" id="vLabelA">Deposit A</label><button type="button" class="pill" data-max="A">Max</button></div><div class="row"><input class="amt" id="vAmountA" placeholder="0" inputmode="decimal" autocomplete="off"></div></div>
+        <div class="box"><div class="row"><label for="vAmountB" id="vLabelB">Deposit B</label><button type="button" class="pill" data-max="B">Max</button></div><div class="row"><input class="amt" id="vAmountB" placeholder="0" inputmode="decimal" autocomplete="off"></div></div>
+        <div class="field"><label for="vFee">Swap fee, %</label>
+          <div class="v-choices"><button type="button" data-fee="0.05">0.05%</button><button type="button" data-fee="0.3">0.3%</button><button type="button" data-fee="1">1%</button><input id="vFee" value="0.3" inputmode="decimal" autocomplete="off"></div>
+          <small>0.05% to 89%. The protocol share comes out of this fee.</small>
+        </div>
+        <div class="field"><label for="vMode">Collect fees in</label>
+          <select id="vMode"><option value="0">Each swap’s output token</option><option value="1">Token B</option><option value="2">Token B with compounding</option></select>
+        </div>
+        <label class="field" id="vCompounding" hidden>Reinvest this share of LP fees, %<input id="vCompound" value="50" inputmode="decimal"></label>
+        <details class="v-options">
+          <summary>Range and pool controls</summary>
+          <label class="field">Liquidity range<select id="vRange"><option value="full">Full range</option><option value="virtual">Use virtual reserves</option></select></label>
+          <div class="v-stack" id="vVirtual" hidden>
+            <p class="sub">Virtual reserves change pricing. They cannot be withdrawn. Rescaling with deposits and withdrawals can cause rounding drift.</p>
+            <div class="row2"><label class="field">Virtual A<input id="vVirtualA" value="0" inputmode="decimal"></label><label class="field">Virtual B<input id="vVirtualB" value="0" inputmode="decimal"></label></div>
+          </div>
+          <label class="check"><input type="checkbox" id="vAdjustable">Allow the sole position holder to adjust the price</label>
+          <p class="danger-note" id="vAdjustWarn" hidden>Adjustable liquidity is effectively unlocked. No one else can add a position. Until a lock applies, the sole holder can move the price and reserves immediately.</p>
+        </details>
+        <details class="v-options">
+          <summary>Activation and scheduled fees</summary>
+          <label class="field">Clock<select id="vTime"><option value="time">Seconds</option><option value="slot">Solana slots</option></select></label>
+          <label class="field">Open swaps<select id="vActivation"><option value="0">Immediately</option><option value="1">At a future time or slot</option></select></label>
+          <div id="vWhen" hidden>
+            <label class="field" id="vDateLabel">Local time<input type="datetime-local" id="vDate" step="1"></label>
+            <label class="field" id="vSlotLabel" hidden>Activation slot<input id="vSlot" inputmode="numeric"></label>
+            <small>Choose a point within 31 days. Use the same clock for the rest of this pool’s settings.</small>
+          </div>
+          <label class="field">Fee schedule<select id="vSchedule"><option value="0">Constant base fee</option><option value="1">Linear decrease</option><option value="2">Exponential decrease</option></select></label>
+          <div id="vScheduleFields" class="v-stack" hidden>
+            <div class="row2"><label class="field">Periods<input id="vPeriods" value="5" inputmode="numeric"></label><label class="field">Interval in <span data-unit>seconds</span><input id="vFrequency" value="60" inputmode="numeric"></label></div>
+            <label class="field"><span id="vReductionLabel">Reduction per period</span><input id="vReduction" value="0.01" inputmode="decimal"></label>
+            <small>The last base fee must be at least 0.05%.</small>
+          </div>
+        </details>
+        <details class="v-options">
+          <summary>Dynamic fee</summary>
+          <label class="check"><input type="checkbox" id="vDynamic">Increase the fee with volatility</label>
+          <div class="v-stack" id="vDynamicFields" hidden>
+            <p class="sub">The additional fee uses the last recorded volatility. <a href="/docs#v2-fees" target="_blank" rel="noopener">See the formula ↗</a></p>
+            <div class="row2"><label class="field">Filter in <span data-unit>seconds</span><input id="vFilter" value="30" inputmode="numeric"></label><label class="field">Decay in <span data-unit>seconds</span><input id="vDecay" value="120" inputmode="numeric"></label></div>
+            <label class="field">Reference retained, %<input id="vDynamicReduction" value="50" inputmode="decimal"></label>
+            <div class="row2"><label class="field">Volatility cap<input id="vMaxVol" value="100000" inputmode="numeric"></label><label class="field">Control factor<input id="vControl" value="10000" inputmode="numeric"></label></div>
+          </div>
+        </details>
+        <div class="facts" id="vOpenFacts"></div>
+        <p class="v-message" id="vOpenError" role="status"></p>
+      </div>
+      <button type="button" class="go" id="vOpen">Choose a pair</button>
+    </div>
+  </div>
+</section>

@@ -1,9 +1,11 @@
-// Read-only Lean AMM v1 tools. The only upstream operations are confirmed account reads.
+// Read-only Lean AMM tools. V2 is gated separately from the existing v1 interface.
 // Quantities on the wire are unsigned decimal strings in token base units.
 import { Buffer } from "node:buffer";
 import { PublicKey } from "@solana/web3.js";
 import * as amm from "./amm.js";
 import { poolable } from "./tokens.js";
+import { V2_ENABLED } from "./v2deployment.js";
+import { v2About, v2Tools } from "./mcpV2.js";
 
 export const PROGRAM = "AMXwyCL9aEBrbEWdMEi1ro89VCwPhNrQPdeRkGCf9n8E";
 const program = new PublicKey(PROGRAM);
@@ -12,6 +14,7 @@ const MAX = (1n << 64n) - 1n;
 const AUTH = Buffer.from("auth");
 const ADDRESS = "^[1-9A-HJ-NP-Za-km-z]{32,44}$";
 const AMOUNT = "^[1-9][0-9]{0,19}$";
+const NONNEGATIVE = "^(0|[1-9][0-9]{0,19})$";
 const addressPattern = new RegExp(ADDRESS), amountPattern = new RegExp(AMOUNT);
 const READ = { encoding: "base64", commitment: "confirmed" };
 
@@ -201,7 +204,7 @@ async function swap(rpc, args, build) {
 }
 
 const keyArg = (description) => ({ type: "string", pattern: ADDRESS, description });
-const unitsArg = (description) => ({ type: "string", pattern: AMOUNT, description });
+const unitsArg = (description, allowZero = false) => ({ type: "string", pattern: allowZero ? NONNEGATIVE : AMOUNT, description });
 const pool = keyArg("Lean AMM v1 pool address on mainnet.");
 const amountArgs = { pool, input_mint: keyArg("Mint to spend. Use the wrapped SOL mint for WSOL."),
   amount_in: unitsArg("Exact positive input in base units, up to u64 max.") };
@@ -217,9 +220,14 @@ function validate(schema, args) {
   for (const [k, v] of Object.entries(args)) {
     const rule = schema.properties[k];
     if (rule.pattern === ADDRESS) pk(v);
-    else if (rule.pattern === AMOUNT) {
-      need(typeof v === "string" && amountPattern.test(v) && BigInt(v) <= MAX,
-        k + " must be a positive u64 decimal string in base units.");
+    else if (rule.pattern === AMOUNT || rule.pattern === NONNEGATIVE) {
+      const zero = rule.pattern === NONNEGATIVE;
+      need(typeof v === "string" && ((zero && v === "0") || amountPattern.test(v)) && BigInt(v) <= MAX,
+        k + " must be a " + (zero ? "nonnegative" : "positive") + " u64 decimal string in base units.");
+    } else if (rule.enum) {
+      need(rule.enum.includes(v), k + " must be one of " + rule.enum.join(", ") + ".");
+    } else if (k === "review_sha256") {
+      need(typeof v === "string" && /^[0-9a-f]{64}$/.test(v), "Expected the lowercase review_sha256 from quote_v2_swap.");
     } else {
       need(Number.isInteger(v) && v >= rule.minimum && v <= rule.maximum,
         k + " must be an integer from " + rule.minimum + " to " + rule.maximum + ".");
@@ -233,7 +241,9 @@ export function ammTools(rpc) {
       ...network, site: "https://amm.leanclient.app/", docs: "https://amm.leanclient.app/agents", wrapped_sol_mint: address(amm.WSOL),
       units: "Amounts are decimal strings of token base units. Fees and slippage are in basis points. 100 bps equals 1%.",
       source: "Confirmed account reads through the Lean AMM relay. Each quote reports the slot it used.",
-      scope: "One v1 pool per swap, including launch curves. No v2, multihop routing, staking or native SOL wrapping. The builder excludes token accounts with required memos or CPI guards.",
+      scope: V2_ENABLED ? "Unversioned tools are v1 only. Use the separate v2 tools for v2 pools. One pool per swap. No routing, staking or native SOL wrapping."
+        : "One v1 pool per swap, including launch curves. No v2, multihop routing, staking or native SOL wrapping. The builder excludes token accounts with required memos or CPI guards.",
+      ...(V2_ENABLED ? { v2: v2About } : {}),
       limits: "These reads check accounts against a pinned program address. Program upgrades, mint controls and reserves can change after a read.",
       review: "Select mints by address and inspect mint and freeze authorities. Use the same pool and input for quote and build. Keep the approved minimum output. Verify and simulate the instruction before wallet approval.",
       privacy: "Only a public wallet address is needed for build_swap. Never send credentials. This server neither signs nor submits transactions.",
@@ -251,6 +261,7 @@ export function ammTools(rpc) {
       { ...amountArgs, wallet: keyArg("Public address of the wallet signer."),
         minimum_out: unitsArg("Positive minimum in output base units approved from the quote. Never loosen it on retry.") },
       (a) => swap(rpc, a, true)),
+    ...(V2_ENABLED ? v2Tools(rpc, { need, bytes, pk, read, keyArg, unitsArg, tool }) : []),
   ];
   return {
     list: () => entries.map(({ run, ...schema }) => schema),
@@ -283,7 +294,8 @@ export async function handleMcp(tools, message) {
     case "initialize":
       return answer({ protocolVersion: protocols.includes(params?.protocolVersion) ? params.protocolVersion : protocols[0],
         capabilities: { tools: {} }, serverInfo: { name: "lean-amm", version: "1.0.0" },
-        instructions: "Start with about. Select a v1 pool by its mints. Read get_pool and quote_swap before build_swap. No credentials, signing or submission. Review and simulate locally." });
+        instructions: V2_ENABLED ? "Start with about. Use matching discovery, inspection, quote and build tools for one version. Review mint controls and simulate locally. No credentials, signing or submission."
+          : "Start with about. Select a v1 pool by its mints. Read get_pool and quote_swap before build_swap. No credentials, signing or submission. Review and simulate locally." });
     case "ping": return answer({});
     case "tools/list": return answer({ tools: tools.list() });
     case "tools/call":

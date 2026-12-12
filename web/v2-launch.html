@@ -1,0 +1,134 @@
+    <div class="launch" id="newTokenForm" tabindex="-1">
+      <div class="lc-head">
+        <div><h2>Standard launch</h2>
+        <p>Deposit your new token’s entire supply. Buyers provide the other side of the pool.</p></div>
+        <button type="button" class="x" id="lClose" aria-label="Close standard launch form">✕</button>
+      </div>
+      <div id="lInputs">
+        <div class="card panel lc-parameters">
+          <div class="lc-step"><span>1</span><h3>Set your market</h3></div>
+          <div class="field">
+            <label id="lQuoteLabel">Buyers pay in</label>
+            <div id="lQuoteOptions" role="group" aria-labelledby="lQuoteLabel">
+              <button type="button" data-lquote="lSOL" aria-pressed="true">lSOL</button>
+              <button type="button" data-lquote="SOL" aria-pressed="false">SOL</button>
+              <button type="button" data-lquote="USDC" aria-pressed="false">USDC</button>
+              <button type="button" data-lquote="USDT" aria-pressed="false">USDT</button>
+              <button type="button" data-lquote="custom" aria-pressed="false">Custom</button>
+            </div>
+            <div class="field" id="lOtherQuote" hidden>
+              <label for="lQuoteMint">Quote mint · classic SPL</label>
+              <input id="lQuoteMint" maxlength="44" spellcheck="false" placeholder="Paste the full mint address" autocomplete="off">
+            </div>
+            <div class="lc-help" id="lQuoteStatus" role="status"></div>
+            <button type="button" class="lc-retry" id="lQuoteRetry" hidden>Check quote again</button>
+          </div>
+          <div class="lc-two">
+            <div class="field"><label for="lSupply">Token supply</label><input id="lSupply" inputmode="decimal" maxlength="30" value="1000000000" autocomplete="off">
+              <div class="lc-picks" id="lSupplyPicks"><button type="button" data-supply="1000000">1M</button><button type="button" data-supply="100000000">100M</button><button type="button" data-supply="1000000000">1B</button></div>
+            </div>
+            <div class="field"><label for="lFdv">Starting valuation</label><div class="lc-unit"><input id="lFdv" inputmode="decimal" maxlength="280" placeholder="Enter amount" autocomplete="off"><span data-quote-name>lSOL</span></div>
+              <div class="lc-picks" id="lValuePicks"></div>
+            </div>
+          </div>
+          <p class="lc-help" id="lValueHelp">The starting valuation is the opening price times your entire supply. You deposit no quote tokens.</p>
+          <div class="field"><label id="lShapeLabel">Price curve</label>
+            <div id="lShapes" role="group" aria-labelledby="lShapeLabel">
+              <button type="button" data-shape="classic" aria-pressed="true"><svg viewBox="0 0 48 26" aria-hidden="true"><path d="M2 23 C33 23 41 19 46 3"/></svg>Classic</button>
+              <button type="button" data-shape="balanced" aria-pressed="false"><svg viewBox="0 0 48 26" aria-hidden="true"><path d="M2 23 Q32 20 46 3"/></svg>Balanced</button>
+              <button type="button" data-shape="gentle" aria-pressed="false"><svg viewBox="0 0 48 26" aria-hidden="true"><path d="M2 23 Q23 16 46 3"/></svg>Gentle</button>
+              <button type="button" data-shape="custom" aria-pressed="false"><svg viewBox="0 0 48 26" aria-hidden="true"><path d="M6 21H26 M35 21H42 M6 6H15 M24 6H42"/><circle cx="19.5" cy="6" r="4"/><circle cx="30.5" cy="21" r="4"/></svg>Custom</button>
+            </div>
+            <p class="lc-help" id="lShapeNote"></p>
+          </div>
+          <div id="lCustomShape" class="lc-box" hidden>
+            <div class="field"><label for="lShapeMode">Customize by</label>
+              <select id="lShapeMode"><option value="target">First purchase</option><option value="raw">Virtual token amount</option></select></div>
+            <div class="lc-two" id="lTarget">
+              <div class="field"><label for="lSold">Supply bought, %</label><input id="lSold" value="50" inputmode="decimal" autocomplete="off"></div>
+              <div class="field"><label for="lPaid">Buyer spends</label><div class="lc-unit"><input id="lPaid" inputmode="decimal" autocomplete="off"><span data-quote-name></span></div></div>
+            </div>
+            <div class="field" id="lRaw" hidden><label for="lVirtualA">Virtual tokens</label><input id="lVirtualA" inputmode="decimal" autocomplete="off" placeholder="0"></div>
+            <p id="lTargetNote" class="lc-help"></p>
+          </div>
+          <div class="field">
+            <label for="lFee" id="lFeeLabel">Swap fee, %</label>
+            <input id="lFee" value="0.3" inputmode="decimal" autocomplete="off">
+            <small>0.05% to 89%. The protocol share comes out of this fee.</small>
+          </div>
+          <label class="check"><input type="checkbox" id="lDecay"><span>Start with a higher fee and reduce it in steps</span></label>
+          <div class="lc-box" id="lSchedule" hidden>
+            <div class="field"><label for="lStartFee">Opening fee, %</label><input id="lStartFee" inputmode="decimal" value="5" autocomplete="off"></div>
+            <div class="lc-two">
+              <div class="field"><label for="lSteps">Number of steps</label><input id="lSteps" inputmode="numeric" value="10" autocomplete="off"></div>
+              <div class="field"><label for="lInterval">Seconds per step</label><input id="lInterval" inputmode="numeric" value="60" autocomplete="off"></div>
+            </div>
+            <p class="lc-help" id="lScheduleText"></p>
+          </div>
+          <label class="check"><input type="checkbox" id="lLater"><span>Schedule when trading opens</span></label>
+          <div class="field" id="lWhen" hidden>
+            <label for="lStartTime">Opens in your local time</label>
+            <input type="datetime-local" id="lStartTime" autocomplete="off">
+            <small>Select a time within 31 days. The fee schedule starts then.</small>
+          </div>
+        </div>
+        <aside class="lc-rail" id="lcPanel" aria-label="Market preview">
+          <div class="card panel">
+            <div class="phead"><h3>Price preview</h3><span class="lc-pill" id="lShapeTag">Classic</span></div>
+            <p id="lCurveIssue" class="lc-help" role="status"></p>
+            <div class="lc-preview" id="lModel" hidden>
+              <div class="lc-indicators"><div><span>Opening price</span><strong id="lStartPrice"></strong></div><div><span>Starting valuation</span><strong id="lStartValue"></strong></div></div>
+              <div class="lc-canvas">
+                <div class="phead"><span>Price multiple</span><b id="lMultiple"></b></div>
+                <div class="lc-graph" id="lGraph"></div>
+                <input type="range" id="lProgress" value="50" min="0" max="90" step="1" aria-label="Percentage of supply bought">
+                <div class="lc-axis"><span>0%</span><span>Supply bought</span><span>90%</span></div>
+              </div>
+              <div class="phead lc-buy"><h4>One opening buy</h4><output for="lProgress" id="lAt"></output></div>
+              <div id="lExample" class="facts" aria-live="polite"></div>
+              <p class="lc-help" id="lCurveCaption"></p>
+              <p id="lCurveWarning" class="lc-help warn" hidden></p>
+              <details class="v-options"><summary>How the curve works</summary><div id="lTechnical" class="facts"></div>
+                <p class="lc-help">Virtual balances shape prices and cannot be withdrawn. Sellers can receive only the real quote reserve. A trade that empties the pool fails.</p>
+                <a href="/docs#v2-launch">Read the launch guide →</a></details>
+            </div>
+          </div>
+          <p id="vLaunchState" class="v-state" role="status" hidden></p>
+        </aside>
+        <div class="card panel lc-identity">
+          <div class="lc-step"><span>2</span><h3>Describe your token</h3></div>
+<!-- metadata -->
+          <p class="lc-help">Supply is fixed at launch with six decimals. Mint authority is removed and on-chain metadata is immutable.</p>
+        </div>
+        <div class="card panel lc-lock">
+          <div class="lc-step"><span>3</span><h3>Choose liquidity terms</h3></div>
+          <label class="check"><input type="checkbox" id="lLock" checked><span><b>Permanently lock initial liquidity</b><br>Keep the right to collect LP fees with your position NFT. The deposit can never be withdrawn.</span></label>
+          <p id="lLockWarning" class="danger-note" hidden>Unlocked liquidity can be withdrawn by the NFT holder at any time.</p>
+          <div class="v-panel" id="lLegacyChoice" hidden>
+            <p>Your wallet does not advertise Solana v1 signing. A wallet that supports it can launch in one transaction.</p>
+            <label class="check"><input type="checkbox" id="lLegacy">Use two transactions. Set up the empty mint first, then mint and deposit together.</label>
+          </div>
+        </div>
+      </div>
+      <div class="card panel lc-bottom">
+        <h3 id="lFormat">New token</h3>
+        <div id="lPending" class="v-stack" hidden>
+          <p id="lPendingText"></p>
+          <div id="lPendingMint"></div>
+          <p class="v-message" id="lStatus" role="status"></p>
+          <details class="v-options"><summary>Clear this reminder</summary>
+            <label class="check"><input type="checkbox" id="lChecked">I checked this mint and saved its address. Clearing only removes the reminder from this browser.</label>
+            <button class="act" id="lClear" type="button">Clear reminder</button>
+          </details>
+        </div>
+        <details id="lBreakdown" class="v-options"><summary>Transaction details</summary><div class="facts" id="lFacts"></div></details>
+        <button class="go" id="lGo" type="button">Connect wallet</button>
+        <p class="note" id="lNote" role="status"></p>
+        <details class="v-options" id="lRestore" hidden>
+          <summary>Resume with an empty mint</summary>
+          <p class="sub">Use the original wallet. The current quote mint, curve, supply, fees, trading time and lock choice above will apply. The existing metadata stays unchanged.</p>
+          <label class="field">Mint address<input id="lManual" spellcheck="false" autocomplete="off"></label>
+          <button class="act" id="lRecover" type="button">Check empty mint</button>
+        </details>
+      </div>
+    </div>

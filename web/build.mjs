@@ -1,3 +1,5 @@
+import { V2_ENABLED } from "./src/v2deployment.js";
+import { mainPage,guidePage } from "./build-v2.mjs";
 import { build } from "esbuild";
 import { readFile, writeFile, mkdir, copyFile, rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -11,7 +13,8 @@ const bundle = (entry, outfile) => build({
 });
 
 await bundle("src/app.js", "app.js");
-const index = await read("index.html");
+const original = await read("index.html");
+const index = V2_ENABLED ? await mainPage(original) : original;
 const header = index.slice(0, index.indexOf('  <!-- ==='))
   .replace(/<script src="theme.js"><\/script>/, '$&\n<link rel="stylesheet" href="guide.css">')
   .replace(/<button class="iconbtn" id="settings".*?<\/button>/, "")
@@ -24,7 +27,8 @@ const guideHero = {
 };
 async function guide(page) {
   const [title, desc] = guideHero[page];
-  const body = await read(page === "docs" ? "guide-body.html" : "agents-body.html");
+  const fragment = await read(page === "docs" ? "guide-body.html" : "agents-body.html");
+  const body = V2_ENABLED ? await guidePage(page,fragment) : fragment;
   const sections = Array.from(body.matchAll(/<section id="([a-z0-9-]+)">\s*<h2>([^<]+)<\/h2>/g));
   if (!sections.length || sections.length !== body.split("<section ").length - 1 ||
       new Set(sections.map(x => x[1])).size !== sections.length) throw Error("Check guide section IDs");
@@ -63,7 +67,9 @@ ${footer}<script type="module" src="guide.js"></script>
 await rm("dist", { recursive:true, force:true });
 await mkdir("dist/s", { recursive:true });
 const shared = ["config.js","theme.js","app.js","logo.svg","lsol.png","shore.svg","style.css"];
-for (const f of [...shared,"index.html","lsol.json","guide.css"]) await copyFile(f, join("dist",f));
+if (V2_ENABLED) shared.push("v2.css");
+await writeFile("dist/index.html",index);
+for (const f of [...shared,"lsol.json","guide.css"]) await copyFile(f, join("dist",f));
 let stake = index;
 for (const f of shared) {
   await copyFile(f, join("dist","s",f));

@@ -1,3 +1,4 @@
+import { stampV1, partialSignV1 } from "./v2wire.js";
 // Lean AMM, as a client sees it: the program's accounts and instructions, the pool's arithmetic (the
 // same formulas the program computes and LeanAmm.Math proves things about), and the transactions the
 // market page sends. Nothing here holds a key: transactions are built and handed to a wallet to sign.
@@ -149,7 +150,7 @@ const syncNativeIx = (account) => new TransactionInstruction({ programId: TOKEN,
 const closeIx = (account, owner) => new TransactionInstruction({
   programId: TOKEN, data: Buffer.from([9]), keys: [meta(account, true), meta(owner, true), meta(owner, false, true)],
 });
-const initMintIx = (mint, decimals, authorityKey) => new TransactionInstruction({
+export const initMintIx = (mint, decimals, authorityKey) => new TransactionInstruction({
   programId: TOKEN, data: Buffer.concat([Buffer.from([20, decimals]), authorityKey.toBuffer(), Buffer.from([0])]),
   keys: [meta(mint, true)],
 });
@@ -254,10 +255,16 @@ export async function openPoolTx(connection, program, payer, mintA, mintB, fee, 
 /** Sends a transaction: the extra keypairs sign it, then `sign` (the wallet's, or a keypair's in tests). */
 export async function send(connection, payer, built, sign) {
   const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash("confirmed");
-  built.tx.feePayer = payer;
-  built.tx.recentBlockhash = blockhash;
-  if (built.signers.length) built.tx.partialSign(...built.signers);
-  const signature = await sign(built.tx);
+  let packet;
+  if (built.wire) {
+    packet = await partialSignV1(stampV1(built.wire,blockhash),built.signers);
+  } else {
+    built.tx.feePayer = payer;
+    built.tx.recentBlockhash = blockhash;
+    if (built.signers.length) built.tx.partialSign(...built.signers);
+    packet = built.tx;
+  }
+  const signature = await sign(packet);
   // followed by asking, not by a websocket: the page may reach the chain through a relay that has none
   for (;;) {
     const s = (await connection.getSignatureStatuses([signature])).value[0];
@@ -293,11 +300,11 @@ export function createMetadataIx(mint, authorityKey, payer, { name, symbol, uri 
       meta(authorityKey, false), meta(SystemProgram.programId, false)],
   });
 }
-const mintToIx = (mint, dest, authorityKey, amount) => new TransactionInstruction({
+export const mintToIx = (mint, dest, authorityKey, amount) => new TransactionInstruction({
   programId: TOKEN, data: Buffer.concat([Buffer.from([7]), le64(amount)]), keys: [meta(mint, true), meta(dest, true), meta(authorityKey, false, true)],
 });
 /** SetAuthority: the mint authority set to none, so no more can ever be minted. */
-const revokeMintIx = (mint, authorityKey) => new TransactionInstruction({
+export const revokeMintIx = (mint, authorityKey) => new TransactionInstruction({
   programId: TOKEN, data: Buffer.from([6, 0, 0]), keys: [meta(mint, true), meta(authorityKey, false, true)],
 });
 

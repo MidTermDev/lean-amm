@@ -1,0 +1,154 @@
+<section id="v2-tools">
+  <h2>Use the v2 tools</h2>
+  <p>The same MCP connection serves both programs. Choose the five tools below for v2. Names without a version still use v1. Check <code>about.v2</code> for the v2 program address and expected build hash.</p>
+  <pre><code>curl -fsS https://amm.leanclient.app/mcp \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  --data '{
+    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+    "params": {"name": "list_v2_pools", "arguments": {"limit": 3}}
+  }'</code></pre>
+  <div class="table-scroll">
+    <table>
+      <thead><tr><th>Tool</th><th>What to send</th><th>What to check</th></tr></thead>
+      <tbody>
+        <tr><td><code>list_v2_pools</code></td><td>Optional <code>mint</code>, <code>other_mint</code>, <code>limit</code> and <code>after</code>.</td><td>Match both mints by address. Use <code>next_after</code> as the next cursor, even if the page skipped records.</td></tr>
+        <tr><td><code>get_v2_pool</code></td><td><code>pool</code></td><td>Read token controls, current fees, vault balances, <code>warnings</code> and <code>quote_blocked</code>.</td></tr>
+        <tr><td><code>quote_v2_swap</code></td><td><code>pool</code>, <code>input_mint</code>, <code>amount_in</code> and <code>slippage_bps</code> from 0 to 5,000.</td><td>Confirm the other mint, net output, fee mint and minimum.</td></tr>
+        <tr><td><code>build_v2_swap</code></td><td>The same pool, input mint and amount, plus <code>wallet</code>, <code>minimum_out</code>, <code>quote_slot</code> and <code>review_sha256</code>.</td><td>Inspect one unsigned instruction for classic SPL tokens. No submission takes place.</td></tr>
+        <tr><td><a href="#v2-launch-preview"><code>preview_v2_launch</code></a></td><td><code>quote_mint</code>, <code>supply</code>, <code>starting_fdv</code>, <code>opening_fee_ppb</code> and <code>curve</code>.</td><td>Compare initial prices, buyer costs and quote mint controls. No wallet needed.</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>A page defaults to 10 pools and accepts up to 19. Each nonempty page refreshes the selected pools together with their mints, vaults and chain clock. An empty scan can return a null slot. Pages can describe different slots.</p>
+</section>
+
+<section id="v2-compare">
+  <h2>Compare v2 reads</h2>
+  <p>Each tool checks the mainnet genesis, upgradeable loader, program data, upgrade authority and build hash at a finalized <code>verified_slot</code>. The separate <code>slot</code> identifies the confirmed account read. The program can change after verification.</p>
+  <ol>
+    <li>Match <code>program</code> and <code>program_sha256</code> against your own pins. Keep the same pool, mint pair and <code>review_sha256</code> between inspection and quote. The review hash covers addresses, fee settings and token controls. Balances, clock and changing prices are outside it.</li>
+    <li>Check both vaults. Each balance must cover its real reserve plus <code>lp_owed</code> and <code>protocol_owed</code> on that side. Virtual reserves affect price only. Read <code>token_a</code> and <code>token_b</code> for authorities and active or upcoming transfer fees.</li>
+    <li>Use integer base units. Pool rates use parts per billion. A <code>fee_rate_ppb</code> of <code>3000000</code> equals 0.3%. The protocol takes its share from that fee. <code>fee_mint</code> names the token charged, which can be the input or output.</li>
+  </ol>
+  <details>
+    <summary>Run a read-only comparison with Node.js</summary>
+    <p>Save this as <code>compare.mjs</code>. Run <code>node compare.mjs POOL INPUT_MINT OUTPUT_MINT AMOUNT_IN</code> with actual public addresses and an integer amount. This example allows 50 basis points of slippage and stops at the quote.</p>
+    <pre><code>import assert from "node:assert/strict";
+
+const [pool, input, output, amount] = process.argv.slice(2);
+assert(pool &amp;&amp; input &amp;&amp; output &amp;&amp; input !== output &amp;&amp; /^[1-9][0-9]*$/.test(amount));
+const protocolVersion = "2025-06-18";
+let id = 0;
+async function post(method, params, notify = false) {
+  const message = { jsonrpc: "2.0", method, params };
+  if (!notify) message.id = ++id;
+  const reply = await fetch("https://amm.leanclient.app/mcp", {
+    method: "POST", redirect: "error", signal: AbortSignal.timeout(30000),
+    headers: { "Content-Type": "application/json",
+      "Accept": "application/json, text/event-stream",
+      "MCP-Protocol-Version": protocolVersion },
+    body: JSON.stringify(message)
+  });
+  if (!reply.ok) throw Error("HTTP " + reply.status);
+  if (notify) return;
+  const data = await reply.json();
+  assert.equal(data.id, message.id);
+  if (data.error) throw Error(data.error.message);
+  return data.result;
+}
+async function call(name, args) {
+  const r = await post("tools/call", { name, arguments: args });
+  const text = r.content[0].text;
+  if (r.isError) throw Error(text);
+  const x = JSON.parse(text);
+  assert.equal(x.cluster, "mainnet-beta");
+  assert.equal(x.version, "v2");
+  assert.equal(x.program, "E7t84KhzNoYonT5UmzYKPVvW3WJKazj2Q34A1fhiCDJs");
+  assert.equal(x.program_sha256,
+    "487a7a9b77bdb4a2f12bea1482d107440af0ebce31aad5214338e36756d8e640");
+  assert.equal(x.pool, pool);
+  assert.deepEqual([x.mint_a, x.mint_b].sort(), [input, output].sort());
+  assert(x.slot &gt;= x.verified_slot);
+  if (x.quote_blocked) throw Error(x.quote_blocked);
+  for (const side of ["a", "b"]) {
+    const due = BigInt(x["reserve_" + side]) + BigInt(x["lp_owed_" + side])
+      + BigInt(x["protocol_owed_" + side]);
+    assert(BigInt(x["vault_balance_" + side]) &gt;= due);
+  }
+  return x;
+}
+
+const server = await post("initialize", {
+  protocolVersion, capabilities: {}, clientInfo: { name: "v2-reader", version: "1" }
+});
+assert.equal(server.protocolVersion, protocolVersion);
+await post("notifications/initialized", {}, true);
+const p = await call("get_v2_pool", { pool });
+const q = await call("quote_v2_swap", {
+  pool, input_mint: input, amount_in: amount, slippage_bps: 50
+});
+assert(q.slot &gt;= p.slot);
+assert.equal(q.review_sha256, p.review_sha256);
+assert.equal(q.input_mint, input);
+assert.equal(q.output_mint, output);
+assert.equal(q.amount_in, amount);
+assert.equal(q.fee_mint, q.fee_side === "input" ? input : output);
+assert.equal(BigInt(q.vault_input) + BigInt(q.input_transfer_fee), BigInt(amount));
+assert.equal(BigInt(q.pool_fee), BigInt(q.protocol_fee)
+  + BigInt(q.lp_fee_owed) + BigInt(q.compounded));
+assert.equal(BigInt(q.vault_output) - BigInt(q.output_transfer_fee), BigInt(q.amount_out));
+assert.equal(BigInt(q.minimum_out), BigInt(q.amount_out) * 9950n / 10000n);
+assert(BigInt(q.minimum_out) &gt; 0n);
+console.log(q);</code></pre>
+  </details>
+  <p class="warning">Transfer fees use the confirmed epoch. A mint can change permissions or charge a different fee later. Pools with active transfer hooks are available for inspection only. The MCP cannot predict or simulate the hook’s effects for your wallet.</p>
+</section>
+
+<section id="v2-build">
+  <h2>Review a v2 instruction</h2>
+  <p>Build only after reviewing the quote and obtaining an approved minimum. Both mints must use the classic SPL Token program. The signer must already have two initialized associated token accounts without delegates or close authorities. Wrap SOL separately if necessary.</p>
+  <p>For a quote saved as <code>q</code>, prepare these arguments. Supply only a public signer address as <code>wallet</code>.</p>
+  <pre><code>const request = {
+  name: "build_v2_swap",
+  arguments: {
+    pool: q.pool, input_mint: q.input_mint, amount_in: q.amount_in,
+    wallet, minimum_out: q.minimum_out, quote_slot: q.slot,
+    review_sha256: q.review_sha256
+  }
+};</code></pre>
+  <p>Pass <code>request</code> as the <code>params</code> of <code>tools/call</code>. The builder reloads the pool, mints, vaults, clock and both wallet accounts together at or after the quote slot. If terms change or the quote falls below the minimum, return to review.</p>
+  <ol>
+    <li>Verify <code>instruction.program_id</code> and all 11 accounts in order. Expect the signer, pool, authority, input and output mints, input and output vaults, both associated token accounts, then the classic token program twice.</li>
+    <li>Decode <code>data_base64</code>. Expect 20 bytes. Byte 0 is tag 3. Byte 1 is 0 for A to B or 1 for B to A. Read unsigned 64-bit little-endian input and minimum at offsets 2 and 10. The last two bytes must be zero.</li>
+    <li>Recheck the program and all wallet permissions, then simulate the complete transaction independently. Review the predicted balance changes and obtain wallet approval before signing. Keep the original minimum on every retry.</li>
+  </ol>
+</section>
+
+<section id="v2-launch-preview">
+  <h2>Preview a launch</h2>
+  <p>Compare curves before creating a mint or connecting a wallet. This example models one billion new tokens, a starting fully diluted valuation of 5,000 USDC and a 0.3% opening fee. Both tokens use six decimals here.</p>
+  <pre><code>curl -sS https://amm.leanclient.app/mcp \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  --data '{
+    "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+    "params": {"name": "preview_v2_launch", "arguments": {
+      "quote_mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "supply": "1000000000000000", "starting_fdv": "5000000000",
+      "opening_fee_ppb": "3000000", "curve": "balanced"
+    }}
+  }'</code></pre>
+  <ol>
+    <li><strong>Check the quote.</strong> Read <code>quote_token</code> for the confirmed mint address, decimals, mint authority and freeze authority. Only classic SPL quotes are supported. Review <code>warnings</code> and verify the token’s liquidity and value independently.</li>
+    <li><strong>Compare the same opening.</strong> Send the new supply in six-decimal base units and the FDV in quote base units. Try <code>classic</code>, <code>balanced</code> and <code>gentle</code>. They add zero, one and four times the supply as virtual base respectively. All actual supply starts in <code>reserve_a</code>. The real quote reserve starts at zero.</li>
+    <li><strong>Read each sample separately.</strong> Each row models a single first buy at the opening fee. The gross quote cost is <code>amount_in</code>. The buyer gets <code>amount_out</code> new token units. Check that <code>pool_fee</code> equals <code>protocol_fee</code> plus <code>lp_fee</code> and that <code>reserve_b_after</code> equals the cost less that fee. Never add sample costs together.</li>
+  </ol>
+  <details>
+    <summary>Fit a custom curve or schedule a fee decrease</summary>
+    <p>Set <code>curve</code> to <code>custom</code>. Provide <code>virtual_a</code> as a nonnegative base-unit string, or fit a target purchase. For example, use <code>"target_spend": "4000000000"</code> and <code>"target_share_bps": 5000</code> to model 4,000 USDC for half the supply. Check the actual receipt in <code>target</code>. Integer rounding can change the share. Infeasible combinations return a tool error.</p>
+    <p>Opening fees range from <code>"500000"</code> to <code>"890000000"</code> parts per billion. For a linear decrease from 0.3% to 0.05% over ten minutes, add <code>"final_fee_ppb": "500000"</code>, <code>"steps": 10</code> and <code>"interval_seconds": "60"</code>. The fee decrease must divide evenly into 1 to 65,535 steps. Samples always use the opening fee.</p>
+    <p>To delay trading, pass <code>activation_unix</code> as a Unix seconds string within 31 days after <code>clock.unix_time</code>. Omit it or use <code>"0"</code> for immediate trading at creation. The tool checks the schedule without creating a pool or preparing a transaction.</p>
+  </details>
+  <p class="warning">Prices are rounded for display. For the exact opening price in raw units divide <code>virtual_b</code> by <code>reserve_a + virtual_a</code>. The preview omits infeasible buy sizes. Its limits describe the curve alone, independent of wallet balances and market demand.</p>
+</section>

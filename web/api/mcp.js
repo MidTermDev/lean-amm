@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { Buffer } from "node:buffer";
 import { PROGRAM, ammTools, handleMcp, protocols } from "../src/mcp.js";
+import { V2_ENABLED } from "../src/v2deployment.js";
 
 // Use the web app's fixed backend. No request can select the host, program or RPC method.
 const win = {};
@@ -9,8 +10,12 @@ try {
 } catch { throw Error("AMM configuration unavailable"); }
 const { api, program } = win.LEAN_AMM;
 const tools = ammTools(async (method, params) => {
+  const v2Read = V2_ENABLED && (
+    (method === "getGenesisHash" && params.length === 0) ||
+    (method === "getMinimumBalanceForRentExemption" && params[0] === 165 && params[1]?.commitment === "confirmed")
+  );
   if (program !== PROGRAM || !/^https:\/\/[a-z0-9.-]+\/?$/i.test(api) ||
-      !["getProgramAccounts", "getMultipleAccounts"].includes(method)) throw Error();
+      (!v2Read && !["getProgramAccounts", "getMultipleAccounts"].includes(method))) throw Error();
   const r = await fetch(new URL("/rpc", api), {
     method: "POST", redirect: "error", signal: AbortSignal.timeout(10000),
     headers: { "content-type": "application/json" },

@@ -1,0 +1,190 @@
+<section id="v2">
+  <h2>Choose between v1 and v2</h2>
+  <p><strong>Already own v1 LP tokens?</strong> Keep using the original pool to trade or withdraw. Its address, reserves and LP tokens stay on v1, along with existing launch curves. Opening a v2 position requires a separate deposit.</p>
+  <p>A direct v2 swap and a v1 route through several pools can return different amounts. Compare the <strong>minimum received</strong> for the same input and mint addresses. Check the route, token controls and fees before choosing.</p>
+  <p>A v2 pool opens with its first deposit. Each position has a unique token, called an NFT. <strong>Whoever holds the NFT controls the position.</strong> Sending it gives the recipient the right to withdraw unlocked liquidity and claim outstanding fees.</p>
+  <details>
+    <summary>How does a price range change my trade?</summary>
+    <p>All positions in a pool share one range. A full-range pool prices trades using its real reserves. A narrower range adds virtual amounts to one or both reserves for pricing. These amounts can reduce price impact near the starting price, but you can only withdraw real tokens.</p>
+    <p>A swap must leave some real tokens on the output side. A pool funded on just one side can initially pay out only that token. Trades in the other direction must wait until the pool has enough of the other token.</p>
+  </details>
+</section>
+
+<section id="v2-launch">
+  <h2>Launch with one token</h2>
+  <p>Choose <a href="/#launch">Standard launch</a> to mint a new token and deposit its entire supply into a v2 pool. You pay network fees and rent in SOL. Buyers supply the quote token, so the pool starts with zero real quote balance.</p>
+  <p>Prefer a contribution window and a minimum raise? <a href="https://launch.leanclient.app/new#price">Explore a presale on Lean Launch</a>. Its price is set when the sale closes. A standard launch trades on its own curve as soon as trading opens.</p>
+  <ol>
+    <li><strong>Choose the quote.</strong> Buyers can pay in lSOL, SOL, USDC, USDT or a custom classic SPL token. SOL uses the wrapped SOL mint. Check the full address and decimals. Issuers with active authorities may mint more tokens or freeze accounts. A custom quote may have no buyers or reliable market price.</li>
+    <li><strong>Set supply and starting valuation.</strong> The app starts at one billion tokens with six decimals. Enter the total valuation in the quote currency. This number divided by supply gives the starting price. The dollar shortcuts use reference prices and leave the quote amount editable.</li>
+    <li><strong>Choose a curve.</strong> Drag the preview slider to see a single opening purchase. It shows the buyer’s cost, tokens received, fee, remaining real quote reserve and resulting price. Later trades, liquidity changes and fee reductions change those numbers.</li>
+    <li><strong>Set fees and timing.</strong> You can open immediately or within 31 days. A flat fee stays constant. A higher opening fee can fall in equal steps starting at activation. For example, 10 reductions of 0.47 percentage points spaced 60 seconds apart take a 5% fee to 0.3% in 10 minutes. LP and protocol fees on this launch are taken in the quote token.</li>
+    <li><strong>Check the lock.</strong> The position NFT controls the initial liquidity and LP fees. The default permanent lock prevents withdrawing the initial deposit, including after the NFT changes hands. An unlocked NFT holder can withdraw the liquidity. Both choices preserve the right to claim accrued LP fees.</li>
+  </ol>
+  <details>
+    <summary>Which curve should I choose?</summary>
+    <p>All four choices use the same v2 constant product formula. They change how quickly price moves as the new token leaves the pool. At a common starting valuation, one buyer taking half the supply would see the following change in the price of the next token, before fees and rounding.</p>
+    <ul>
+      <li><strong>Classic</strong> starts with zero virtual base tokens. The price reaches 4 times its starting level at half sold.</li>
+      <li><strong>Balanced</strong> adds virtual base tokens equal to the issued supply. At half sold the price is about 1.78 times the starting price.</li>
+      <li><strong>Gentle</strong> adds four times the supply as virtual base tokens. At half sold the price is about 1.23 times the starting price.</li>
+      <li><strong>Custom</strong> lets you change that virtual amount directly or specify the percentage and gross cost of one opening purchase. The app solves for a range that matches both inputs and the starting valuation. Some combinations have no solution. This control only previews a purchase.</li>
+    </ul>
+    <p>The pool already exists when trading starts. There is no automatic migration at a target raise. These are fixed ranges. The creator cannot call Adjust on a standard launch.</p>
+  </details>
+  <details>
+    <summary>Where does the starting price come from?</summary>
+    <p>Let <code>S</code> be the issued supply, <code>V</code> the virtual base amount and <code>F</code> the starting valuation in quote units. The app sets the virtual quote to <code>ceil(F × (S + V) / S)</code> in whole quote base units. The buyer pays into the real quote reserve after fees. Virtual balances affect prices only. Sellers can receive only real quote tokens held in the pool.</p>
+    <p>For example, 100 million tokens at a 5,000 USDC valuation start at 0.00005 USDC each. With Classic, one purchase of half the supply adds 5,000 USDC to the reserve and costs about 5,015.05 USDC at a 0.3% fee. The next token then costs about 0.0002 USDC. With Balanced, the same share costs about 3,343.36 USDC and the next price is about 0.00008889 USDC.</p>
+    <p>The smooth line plots <code>((S + V) / (S + V − sold))²</code> relative to the opening price. The purchase amounts use integer math. Trading must leave some base tokens in the pool. A theoretical endpoint in the chart does not promise that every token can be bought or sold.</p>
+  </details>
+  <p>The app publishes the image and description to IPFS when you approve the review, before wallet approval. They can remain public if you cancel. Check the ticker, links and image carefully because the on-chain metadata is fixed.</p>
+  <p>With a compatible wallet, <strong>one approval creates the mint and opens the pool</strong>. The app simulates a <a href="https://solana.com/upgrades/larger-transaction-sizes">Solana v1 transaction</a> that creates the mint and metadata, issues the chosen supply, revokes mint authority, deposits everything, issues the NFT and applies your chosen lock. These instructions succeed or fail together. AMM v2 is the program version.</p>
+  <details>
+    <summary>What if my wallet cannot sign a Solana v1 transaction?</summary>
+    <p>You can choose two approvals. The first pays for an empty mint, a fixed metadata record and token accounts. You still hold mint authority. Stopping here leaves no supply and no pool.</p>
+    <p>The second approval issues the tokens, revokes mint authority, deposits all the tokens and applies your lock choice together. With a permanent lock, the app asks you to accept a zero priority fee to fit the older transaction size limit.</p>
+    <p>After a disconnect, check the mint and transaction status before retrying. For an empty mint, reconnect the same wallet, review the same quote mint, supply, curve, fees, trading time and lock, and use <strong>Resume with an empty mint</strong>.</p>
+  </details>
+</section>
+
+<section id="v2-fees">
+  <h2>Read a v2 quote</h2>
+  <p>Check <strong>which token pays the fee</strong>. Some pools charge the token you receive. Others always charge token B. In a B-to-A trade through a B-only pool, the fee comes out of the B that reaches the vault before the pool calculates how much A to send.</p>
+  <p>The pool fee ranges from 0.05% to 89%. A base rate can stay fixed or fall in steps after swaps open. A volatility charge can raise the rate up to the cap. The first trade after an idle period still uses the previous volatility reading. The next trade sees the update.</p>
+  <p>The protocol takes part of the pool fee. At a 2% rate, for example, 0.35% goes to the protocol and 1.65% to liquidity providers before rounding. Some B-only pools reinvest a fraction of the providers’ share in the reserves. The rest accrues to positions for collection.</p>
+  <details>
+    <summary>Follow a swap from the vault to your wallet</summary>
+    <p>Use whole base units. Start with what reaches the vault after any token transfer fee. Subtract the pool fee here only if it applies to the input. Call the result <code>d</code>. Let <code>x</code> and <code>y</code> be the input and output reserves including their virtual amounts.</p>
+    <ol>
+      <li>Calculate gross output as <code>floor(d × y / (x + d))</code>. It must be positive and smaller than the real output reserve.</li>
+      <li>For a fee on output, subtract it from that gross amount. Deduct any transfer fee on the payout. The swap minimum applies to the increase in your receiving account.</li>
+    </ol>
+    <p>For example, send 10,000 units into a pool with 1,000,000 input units and 4,000,000 output units. With no transfer fees or virtual amounts, the curve returns 39,603 units. A 0.30% output fee rounds up to 119 units. You receive <strong>39,484</strong>. Of those 119 fee units, 60 go to the protocol and 59 to providers.</p>
+  </details>
+  <details>
+    <summary>Calculate the protocol share</summary>
+    <p>Below 0.50%, the protocol gets half the rate. From 0.50% through 1%, it gets 0.25%. Above 1%, it gets 0.25% plus one tenth of the excess over 1%.</p>
+    <p>The <a href="https://github.com/MidTermDev/lean-amm/blob/c340e279d1ae09b3672209550ce1e38039d9f205/LeanAmmV2/Fees.lean">fee formulas</a> express rates in billionths and round down when dividing the rate. Round the total fee and protocol amount up separately on the same basis. Subtract the protocol amount to find the providers’ share. Round the reinvested portion down.</p>
+  </details>
+</section>
+
+<section id="v2-positions">
+  <h2>Manage a v2 position</h2>
+  <ul>
+    <li><strong>Deposit.</strong> A new position in an existing pool starts empty. Adding tokens funds it. The pool measures what arrives, issues liquidity at the current reserve ratio and refunds excess. Transfer fees can apply on both the deposit and the refund. Review the minimum liquidity you will accept.</li>
+    <li><strong>Withdraw.</strong> For each token, multiply its real reserve by the units you withdraw, divide by total liquidity and round down. The program checks both minimums <strong>before</strong> token transfer fees. Compare the estimated amounts reaching your wallet.</li>
+    <li><strong>Claim.</strong> Locked and unlocked liquidity both earn fees. A withdrawal can leave fees to collect. Keep the NFT until you have withdrawn everything available and checked both fee balances. Burning it can leave the position inaccessible.</li>
+  </ul>
+  <h3>Before you lock liquidity</h3>
+  <p><strong class="warning">A permanent lock cannot be undone.</strong> Vesting releases an amount at a chosen starting point, called the cliff, then a specified amount at each interval. Check whether the pool counts slots or Unix seconds. Only one vesting schedule can run per position. Transferring the NFT leaves the lock in place.</p>
+  <h3>Who can move the price?</h3>
+  <p><strong class="warning">An adjustable pool can change price immediately.</strong> Its sole position holder can change real reserves and the shared range while all liquidity is unlocked. A permanent lock prevents adjustment. A vesting balance must clear from the position record first, even after the scheduled release time.</p>
+  <p>For the holder, an adjustment sets target balances without a maximum payment. A swap that lands first can increase the amount taken from your wallet. Check the targets and only proceed if you accept that variability.</p>
+</section>
+
+<section id="v2-checks">
+  <h2>What the v2 client checks</h2>
+  <p>Mainnet program <code>E7t84KhzNoYonT5UmzYKPVvW3WJKazj2Q34A1fhiCDJs</code> was deployed at slot 480,486,410. <a href="https://proofs.leanclient.app/amm-v2">Review the v2 proofs and build</a>.</p>
+  <details>
+    <summary>Compare the mainnet build</summary>
+    <p>The executable occupies the first 44,616 bytes of an 89,232-byte program allocation. The remaining bytes are zero padding. The SHA-256 digest of the executable is <code>487a7a9b77bdb4a2f12bea1482d107440af0ebce31aad5214338e36756d8e640</code>.</p>
+  </details>
+  <p>The deployment check compares the cluster’s genesis hash, program address, loader, program data address, upgrade authority and executable bytes with the expected release. It reads finalized accounts and checks the allocation length, zero padding and SHA-256 hash. This describes one read from your RPC provider. An upgrade can change the program later.</p>
+  <p>To price a pool, the client reads the pool, both mints, both vaults and the chain clock together. It checks account owners, the pool authority and the current transfer fees. If a vault holds less than its recorded reserves plus outstanding fees, the client blocks transactions. The program can still allow withdrawals and claims against what remains.</p>
+  <details>
+    <summary>Why is a token unavailable or marked with a warning?</summary>
+    <p>A mint authority can issue more tokens. A permanent delegate can move or burn tokens in a vault. Freeze and pause authorities can interrupt trading or withdrawals. Those permissions and the token’s transfer fees can change after a pool opens.</p>
+    <p>The client declines paused tokens, frozen vaults, tokens that start frozen, non-transferable tokens, custom display amounts such as interest-bearing or scaled balances, and unrecognized extensions.</p>
+  </details>
+  <details>
+    <summary>Can I swap tokens that use transfer hooks?</summary>
+    <p>A transfer hook is a program a token calls on each transfer. It can refuse a payment. This client supports direct token swaps when the hook requests only its own program addresses, without extra signers. It skips hooks requiring external accounts or data-dependent addresses. Pool creation, position changes and swaps using temporary wrapped SOL accounts are unavailable for hook tokens.</p>
+    <p>Before wallet approval the client simulates the swap, checks both wallet balances, both vaults and the pool’s reserves and fees, then checks for changes since the simulation. A later change to the hook or its accounts can still prevent execution.</p>
+  </details>
+</section>
+
+<section id="v2-agents">
+  <h2>Build on AMM v2</h2>
+  <p>Start with the <a href="/agents#v2-tools">v2 MCP tools</a> to explore pools and quote swaps. To build transactions locally, import the JavaScript client from the <code>web</code> directory of the matching release. Call <code>verifyDeployment</code> first. It stops if the release disables v2 or the program check fails. Pass its returned program address to every pool and transaction helper.</p>
+  <details>
+    <summary>Prepare one unsigned direct swap</summary>
+    <p>Supply a Solana connection, wallet and mint public keys, a pool address and positive <code>bigint</code> amounts in base units. This example trades A for B. Set the minimum from the user’s approved quote and keep it fixed when refreshing.</p>
+    <pre><code>import {
+  verifyDeployment, fetchPool, quoteSwap, refreshSwapTx
+} from "./src/v2client.js"
+
+export async function prepareSwap(
+  connection, wallet, address, mintA, mintB, amount, minimum
+) {
+  const { program } = await verifyDeployment(connection)
+  const pool = await fetchPool(connection, program, address)
+  if (!pool.mintA.equals(mintA) || !pool.mintB.equals(mintB)) {
+    throw Error("Check the pool and mint order")
+  }
+  const quote = quoteSwap(pool, true, amount)
+  if (!quote || minimum &lt;= 0n || quote.received &lt; minimum) {
+    throw Error("Request a new quote and review the minimum")
+  }
+  const draft = await refreshSwapTx(
+    connection, program, pool, wallet, true, amount, minimum
+  )
+  const { warnings } = pool
+  return { ...draft, warnings }
+}</code></pre>
+    <p>Review the returned <code>warnings</code> with the user. The result includes <code>tx</code>, <code>quote</code>, <code>size</code> and any temporary account <code>signers</code>. Keep those signers in memory. Check all instructions, set a fresh blockhash, simulate the full transaction and recheck the deployment before asking the wallet to sign. The builder never submits a transaction.</p>
+  </details>
+  <details>
+    <summary>Inspect accounts and instruction bytes</summary>
+    <p>Check the program owner first. A pool has 1,024 bytes beginning with <code>LEANAMM2</code>. The mints start at offsets 16 and 48, the vaults at 80 and 112, and the authority at 144. A position has 320 bytes beginning with <code>LEANPOS2</code>. Its pool address starts at 8 and its NFT mint at 40.</p>
+    <p>The client’s direct swap has 20 bytes. Tag <code>3</code> precedes direction <code>0</code> for A to B or <code>1</code> for B to A. The input and minimum received follow as unsigned little-endian 64-bit integers. The last two bytes count extra accounts for the input and output transfers respectively.</p>
+    <p>The ordered accounts are the writable signing wallet, writable pool, pool authority, input and output mints, writable input and output vaults, writable user input and output accounts, then both token programs in trade order. Append any extras in input then output order. Each hook uses its requested accounts in order, followed by the hook program and its validation account, with at most eight accounts per side. Compare them with <code>LeanAmmV2/Program.lean</code> in the same release.</p>
+  </details>
+  <details>
+    <summary>Model a launch and check the unsigned transaction</summary>
+    <p>This example previews a Balanced launch of 100 million tokens at an opening valuation of 5,000 USDC. It reads the mint, pins the authority settings, derives both virtual reserves and simulates the unsigned draft. Pass reviewed metadata with a name, symbol and HTTPS URI. The example makes no wallet request.</p>
+    <pre><code>import { verifyDeployment } from "./src/v2client.js"
+import { launchCurve, previewShare } from "./src/v2curve.js"
+import {
+  USDC, readLaunchQuote, atomicLaunchTx
+} from "./src/v2launch.js"
+import { verifyLaunchSimulation } from "./src/v2simulation.js"
+
+export async function preview(connection, payer, metadata) {
+  const { program } = await verifyDeployment(connection)
+  const info = await readLaunchQuote(connection, USDC)
+  const curve = launchCurve({
+    supply: 100_000_000n * 1_000_000n,
+    fdv: 5_000n * 1_000_000n,
+    quoteDecimals: info.decimals,
+    cliff: 3_000_000n,
+    preset: "balanced"
+  })
+  const { name, symbol, uri } = metadata
+  const built = await atomicLaunchTx(connection, program, payer, {
+    name, symbol, uri, quote: USDC, expectedQuote: info,
+    supply: curve.supply, virtualA: curve.virtualA,
+    virtualB: curve.virtualB, cliff: curve.cliff, lock: true
+  })
+  const result = await verifyLaunchSimulation(connection, built, payer)
+  return {
+    startingPrice: curve.startPrice,
+    halfSupply: previewShare(curve, 5000),
+    warnings: info.warnings, slot: result.slot, size: built.size
+  }
+}</code></pre>
+    <p>All amounts passed to the transaction builder use base units. The fee uses billionths, so 3,000,000 means 0.3%. <code>previewShare</code> takes basis points of supply and returns the smallest gross payment reaching that share, or <code>null</code> if it is unavailable. Keep signer objects in the client’s memory and serialize only public results. Convert BigInts to decimal strings for JSON.</p>
+  </details>
+  <details>
+    <summary>Verify a hook or a launch</summary>
+    <p>Use <code>refreshSwapTx</code> for a hook pool. Review the returned <code>hookSimulation</code> fields <code>spent</code>, <code>received</code> and <code>slot</code>. If any amount changes, get a fresh review before signing.</p>
+    <p>For a launch, use <code>atomicLaunchTx</code> from <code>./src/v2launch.js</code>. Review the starting price, pool fee and irreversible lock choice. Call <code>verifyLaunchSimulation</code> from <code>./src/v2simulation.js</code> on the unsigned draft. It checks the simulated mint, pool, vaults, position, NFT, holder accounts and metadata.</p>
+    <p>Use <code>./src/v2wire.js</code> to prepare the packet. Call <code>stampV1</code> with a recent blockhash, then <code>partialSignV1</code> for the temporary signers. Keep a copy before requesting wallet approval. Pass that copy and the wallet response to <code>verifyV1</code> to compare the message and check every signature. Submit only the verified bytes.</p>
+    <p>For the two-approval path, confirm <code>launchMintTx</code>, call <code>checkLaunchMint</code> to verify the empty mint and creator account, then prepare <code>launchPoolTx</code>.</p>
+  </details>
+  <details>
+    <summary>Find pools and prepare position changes</summary>
+    <p>Use <code>fetchPools</code> for discovery and <code>fetchPositions</code> for a wallet’s holdings. For a new pool, inspect both mints with <code>inspectPair</code>, review <code>previewOpen</code>, then pass the reviewed pair to <code>openPoolTx</code>. Pool creation and funding share one transaction.</p>
+    <p>Use <code>quoteAdd</code> or <code>quoteRemove</code> before calling <code>positionTx</code>. Its actions are <code>new</code>, <code>add</code>, <code>remove</code>, <code>claim</code>, <code>lock</code> and <code>adjust</code>. Get explicit approval for each action, especially permanent locks and adjustments with variable debits.</p>
+  </details>
+</section>
