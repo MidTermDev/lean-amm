@@ -136,7 +136,7 @@ const swapIx = (p, user, aToB, uin, uout, amount, minOut) => new TransactionInst
   keys: [ws(user), w(p.key), ro(p.auth), ro(aToB ? p.A.mint : p.B.mint), ro(aToB ? p.B.mint : p.A.mint), w(aToB ? p.va : p.vb), w(aToB ? p.vb : p.va), w(uin), w(uout),
     ro(aToB ? p.A.prog : p.B.prog), ro(aToB ? p.B.prog : p.A.prog)],
   data: Buffer.concat([Buffer.from([3, aToB ? 0 : 1]), le(amount, minOut), Buffer.from([0, 0])]) });
-const protoRate = (lp) => (lp <= 10_000_000n ? 2_500_000n : 2_500_000n + (lp - 10_000_000n) / 10n);
+const protoRate = (f) => (f < 5_000_000n ? f / 2n : f <= 10_000_000n ? 2_500_000n : 2_500_000n + (f - 10_000_000n) / 10n);
 const ceil = (a, b) => (a + b - 1n) / b;
 
 async function main() {
@@ -153,6 +153,7 @@ async function main() {
   let s = await state(p);
   check('CreatePool: reserve A is what arrived (1% transfer fee withheld, at most 1,000,000)', s.resA === 1_000_000_000_000n - 1_000_000n, `${s.resA}`);
   check('CreatePool: the pool records the transfer fee (bit 1) and the permanent delegate (bit 12) of A', s.riskA === ((1 << 1) | (1 << 12)), `${s.riskA}`);
+  check('CreatePool: the pool records the permanent delegate\'s address', new PublicKey((await acct(p.key)).data.subarray(424, 456)).equals(delegate.publicKey));
   await books(p, 'CreatePool');
   const trader = wallet('trader');
   const [ta, tb] = [ataOf(A.mint, trader.publicKey, A.prog), ataOf(Bm.mint, trader.publicKey, Bm.prog)];
@@ -161,12 +162,12 @@ async function main() {
   // A → B: 10,000,000,000 sent, 1% transfer fee (capped at 1,000,000) withheld, fee on B
   s = await state(p);
   const amt = 10_000_000_000n, net = amt - 1_000_000n;
-  const g = net * s.resB / (s.resA + net), lf = ceil(g * LP, 1_000_000_000n), pf = ceil(g * protoRate(LP), 1_000_000_000n);
+  const g = net * s.resB / (s.resA + net), tot = ceil(g * LP, 1_000_000_000n), pf = ceil(g * protoRate(LP), 1_000_000_000n);
   let b0 = await bal(tb);
-  await send('Swap A→B', [swapIx(p, trader.publicKey, true, ta, tb, amt, g - lf - pf)], [trader]);
-  check('Swap A→B: the trader got the formula\'s amount (on what arrived, 2% LP + 0.35% protocol fee)', (await bal(tb)) - b0 === g - lf - pf, `${(await bal(tb)) - b0} vs ${g - lf - pf}`);
+  await send('Swap A→B', [swapIx(p, trader.publicKey, true, ta, tb, amt, g - tot)], [trader]);
+  check('Swap A→B: the trader got the formula\'s amount (on what arrived, exactly the pool\'s 2% fee)', (await bal(tb)) - b0 === g - tot, `${(await bal(tb)) - b0} vs ${g - tot}`);
   const s1 = await state(p);
-  check('Swap A→B: protocol fee 0.35% of the gross, rounded up', s1.protoB - s.protoB === pf, `${s1.protoB - s.protoB} vs ${pf}`);
+  check('Swap A→B: the protocol\'s 0.35% of the gross carved out of the 2%, the LPs the rest', s1.protoB - s.protoB === pf && s1.owedB - s.owedB === tot - pf, `${s1.protoB - s.protoB} vs ${pf}`);
   await books(p, 'Swap A→B');
   await send('Swap with a minimum above what arrives', [swapIx(p, trader.publicKey, false, tb, ta, 1_000_000_000n, 10_000_000_000n)], [trader], { expectFail: true });
   b0 = await bal(ta);
