@@ -9,7 +9,12 @@ import { V2_ENABLED, V2_PROGRAM, V2_UPGRADE_AUTHORITY, V2_GENESIS, V2_BUILD_SHA2
 import { TOKEN, TOKEN_2022, WSOL, ataOf, authority } from "../src/amm.js";
 import { USDC, LSOL } from "../src/v2accounts.js";
 import { ammTools, handleMcp, PROGRAM } from "../src/mcp.js";
-import handler from "../api/mcp.js";
+// A test-only endpoint distinguishes the website's restricted v2 reader from the v1 relay.
+// The HTTP tests intercept fetch before any read.
+const stub = "https://reader.invalid/amm";
+process.env.HELIUS_RPC_URL = stub;
+const { default: handler } = await import("../api/mcp.js");
+const { readV2ForTools } = await import("../api/rpc.js");
 
 const test = V2_ENABLED ? runTest : runTest.skip;
 const elf = V2_ENABLED ? readFileSync(new URL("../../build/lean_amm_v2.so", import.meta.url)) : null;
@@ -425,10 +430,10 @@ test("HTTP uses only the fixed read allowlist, including wrapped SOL rent", asyn
   const f = fixture({ native: true }), r = relay(f);
   const original = globalThis.fetch;
   globalThis.fetch = async (url, opts) => {
-    assert.equal(url.pathname, "/rpc"); assert.equal(opts.method, "POST"); assert.equal(opts.redirect, "error");
+    assert(String(url) === stub, "v2 must use the website RPC"); assert.equal(opts.method, "POST"); assert.equal(opts.redirect, "error");
     const { method, params } = JSON.parse(opts.body);
     const value = await r.rpc(method, params);
-    return { ok: true, json: async () => ({ jsonrpc: "2.0", id: 1, result: value }) };
+    return Response.json({ jsonrpc: "2.0", id: 1, result: value });
   };
   try {
     const req = { method: "POST", headers: { "content-type": "application/json" }, body: {
@@ -446,9 +451,51 @@ test("HTTP uses only the fixed read allowlist, including wrapped SOL rent", asyn
     assert.equal(result.isError, undefined);
     assert.equal(JSON.parse(result.content[0].text).quote_mint, name(WSOL));
     assert.deepEqual(r.calls.slice(5).map(c => c.method), ["getGenesisHash", "getMultipleAccounts", "getMultipleAccounts"]);
+    req.body.params = { name: "list_v2_pools", arguments: { limit: 2 } };
+    await handler(req, res);
+    assert.equal(result.isError, undefined);
+    assert.equal(JSON.parse(result.content[0].text).count, 1);
+    assert(r.calls.some(c => c.method === "getProgramAccounts"));
     globalThis.fetch = async () => { throw Error("do-not-echo"); };
     await handler(req, res);
     assert.equal(result.isError, true); assert.doesNotMatch(JSON.stringify(result), /do-not-echo/);
+  } finally { globalThis.fetch = original; }
+});
+
+test("v2 reader refuses writes, broad scans, invalid inputs and untrusted upstream replies", async () => {
+  const req = { headers: { "x-real-ip": "fixture-reader" } };
+  const original = globalThis.fetch;
+  let count = 0;
+  globalThis.fetch = async () => { count++; throw Error("do-not-echo"); };
+  const config = { encoding: "base64", commitment: "confirmed" };
+  try {
+    for (const [method, params] of [
+      ["sendTransaction", []], ["simulateTransaction", []], ["getGenesisHash", [1]],
+      ["getProgramAccounts", [V2_PROGRAM, {}]], ["getProgramAccounts", [PROGRAM, {}]],
+      ["getMinimumBalanceForRentExemption", [164, { commitment: "confirmed" }]],
+      ["getMultipleAccounts", [Array(97).fill(V2_PROGRAM), config]],
+      ["getMultipleAccounts", [["bad"], config]],
+      ["getMultipleAccounts", [[V2_PROGRAM], { ...config, commitment: "processed" }]],
+      ["getMultipleAccounts", [[V2_PROGRAM], { ...config, minContextSlot: -1 }]],
+      ["getMultipleAccounts", [[V2_PROGRAM], { ...config, url: "do-not-echo" }]],
+    ]) await assert.rejects(() => readV2ForTools(req, method, params), /^Error: Read unavailable$/);
+    assert.equal(count, 0);
+    for (const response of [
+      () => Response.json({ id: 2, jsonrpc: "2.0", result: V2_GENESIS }),
+      () => Response.json({ id: 1, jsonrpc: "2.0", error: { message: "do-not-echo" } }),
+      () => new Response("do-not-echo", { status: 503 }),
+      () => new Response("do-not-echo"),
+      () => new Response(new Uint8Array((4 << 20) + 1)),
+      () => { throw Error("do-not-echo"); },
+    ]) {
+      globalThis.fetch = response;
+      await assert.rejects(() => readV2ForTools(req, "getGenesisHash", []), /^Error: Read unavailable$/);
+    }
+    globalThis.fetch = async () => Response.json({ id: 1, jsonrpc: "2.0", result: V2_GENESIS });
+    const limited = { headers: { "x-real-ip": "limited-client" } };
+    for (let i = 0; i < 240; i++) assert.equal(await readV2ForTools(limited, "getGenesisHash", []), V2_GENESIS);
+    await assert.rejects(() => readV2ForTools(limited, "getGenesisHash", []), /^Error: Read unavailable$/);
+    assert.equal(await readV2ForTools(req, "getGenesisHash", []), V2_GENESIS);
   } finally { globalThis.fetch = original; }
 });
 

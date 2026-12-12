@@ -7,6 +7,7 @@
 const UPSTREAM = process.env.HELIUS_RPC_URL || process.env.MAINNET_RPC_URL || process.env.RPC_URL || "https://api.mainnet-beta.solana.com";
 import { createHash, verify as verifySignature } from "node:crypto";
 import { V2_ENABLED, V2_PROGRAM, v2AccountScan, v2PageCall, v2Frame, v2LaunchPacket, v2AtomicLaunch, v2LaunchV1, v2HookPacket, v2Simulation } from "../src/v2deployment.js";
+export { readV2ForTools };
 // The v1 index and launch curves must never interpret a v2 account as v1.
 const V1_PROGRAM = "AMXwyCL9aEBrbEWdMEi1ro89VCwPhNrQPdeRkGCf9n8E";
 const PROGRAM = process.env.LEAN_AMM_PROGRAM && process.env.LEAN_AMM_PROGRAM !== V2_PROGRAM
@@ -104,6 +105,61 @@ function refuse(res, id, message) {
   res.status(200).json({ jsonrpc: "2.0", id: id ?? null, error: { code: -32601, message } });
 }
 
+
+function clientIp(req) {
+  // Vercel's edge sets x-real-ip to the client's address; an IPv6 address counts by its /64
+  let ip = String(req.headers["x-real-ip"] || req.socket?.remoteAddress || "");
+  if (ip.includes(":")) ip = ip.split(":").slice(0, 4).join(":") + "::/64";
+  return ip;
+}
+
+// Both the page and v2 tools use the same server-side node and response limits.
+// Keep upstream failures local, including errors that embed the request URL.
+async function readUpstream(id, method, params) {
+  const upstream = await fetch(UPSTREAM, {
+    method: "POST", redirect: "error",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
+    signal: AbortSignal.timeout(15000),
+  });
+  if (upstream.status < 200 || upstream.status >= 300) throw Error("RPC unavailable");
+  const parts = [];
+  let size = 0;
+  for await (const chunk of upstream.body) {
+    size += chunk.length;
+    if (size > 4 << 20) throw Error("RPC response too large");
+    parts.push(chunk);
+  }
+  const payload = Buffer.concat(parts);
+  const envelope = JSON.parse(payload.toString("utf8"));
+  if (!envelope || typeof envelope !== "object" || Array.isArray(envelope) ||
+      envelope.error || !Object.hasOwn(envelope, "result")) return null;
+  return { envelope, payload };
+}
+
+// The legacy index relay lacks the network and program reads needed for v2.
+// This server-only entry point accepts four constrained reads and no writes.
+async function readV2ForTools(req, method, params) {
+  if (!V2_ENABLED || !Array.isArray(params)) throw Error("Read unavailable");
+  const [keys, config] = params;
+  const allowed = (method === "getGenesisHash" && !params.length) ||
+    (method === "getProgramAccounts" && v2AccountScan(params)) ||
+    (method === "getMultipleAccounts" && params.length === 2 &&
+      Array.isArray(keys) && keys.length > 0 && keys.length <= 96 &&
+      keys.every(k => typeof k === "string" && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(k)) &&
+      config?.encoding === "base64" && ["confirmed", "finalized"].includes(config.commitment) &&
+      Object.keys(config).every(k => ["encoding", "commitment", "minContextSlot"].includes(k)) &&
+      (config.minContextSlot === undefined || (Number.isSafeInteger(config.minContextSlot) && config.minContextSlot >= 0))) ||
+    (method === "getMinimumBalanceForRentExemption" && params.length === 2 && keys === 165 &&
+      config?.commitment === "confirmed" && Object.keys(config).length === 1);
+  if (!allowed || tooMany(clientIp(req), false)) throw Error("Read unavailable");
+  try {
+    const { envelope } = await readUpstream(1, method, params);
+    if (envelope.jsonrpc === "2.0" && envelope.id === 1) return envelope.result;
+  } catch { /* Drop upstream errors and request details. */ }
+  throw Error("Read unavailable");
+}
+
 export default async function handler(req, res) {
   res.setHeader("Cache-Control", "no-store");
   if (req.method !== "POST") return res.status(405).send("POST JSON-RPC here\n");
@@ -114,9 +170,7 @@ export default async function handler(req, res) {
   const { method, params = [], id } = body;
   if (method === "getGenesisHash" && (!Array.isArray(params) || params.length !== 0)) return refuse(res, id, "Genesis check takes no parameters");
   if (!ALLOWED.has(method)) return refuse(res, id, `${method} is not passed on here`);
-  // Vercel's edge sets x-real-ip to the client's address; an IPv6 address counts by its /64
-  let ip = String(req.headers["x-real-ip"] || req.socket?.remoteAddress || "");
-  if (ip.includes(":")) ip = ip.split(":").slice(0, 4).join(":") + "::/64";
+  const ip = clientIp(req);
   if (tooMany(ip, method === "sendTransaction" || method === "simulateTransaction")) return res.status(429).json({ jsonrpc: "2.0", id, error: { code: -32005, message: "too many requests: wait a minute" } });
   if (method === "simulateTransaction" && !v2Simulation(params,createHash)) {
     return refuse(res, id, "only approved v2 launch or hook swap packets can be simulated");
@@ -130,31 +184,12 @@ export default async function handler(req, res) {
   if (method === "getMultipleAccounts" && !(Array.isArray(params[0]) && params[0].length <= 100)) return refuse(res, id, "at most 100 accounts at a time");
   if (method === "getSignatureStatuses" && !(Array.isArray(params[0]) && params[0].length <= 50)) return refuse(res, id, "at most 50 signatures at a time");
   try {
-    const upstream = await fetch(UPSTREAM, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
-      signal: AbortSignal.timeout(15000),
-    });
-    // at most 4 MiB passed on: a larger answer is dropped as it comes
-    const parts = [];
-    let size = 0;
-    for await (const chunk of upstream.body) {
-      size += chunk.length;
-      if (size > 4 << 20) { upstream.body.cancel().catch(() => {}); return res.status(200).json({ jsonrpc: "2.0", id, error: { code: -32000, message: "the answer is too large to pass on" } }); }
-      parts.push(chunk);
-    }
-    // The provider may include its request URL and credentials in an HTTP
-    // error or JSON-RPC error. Return a local error without forwarding either.
-    const payload=Buffer.concat(parts);
-    if (upstream.status<200 || upstream.status>=300) throw Error("RPC unavailable");
-    const envelope=JSON.parse(payload.toString("utf8"));
-    if (!envelope || typeof envelope!=="object" || Array.isArray(envelope) ||
-        envelope.error || !Object.hasOwn(envelope,"result")) {
+    const reply = await readUpstream(id, method, params);
+    if (!reply) {
       return res.status(200).json({jsonrpc:"2.0",id,error:{code:-32000,message:"The RPC request failed. Refresh and try again."}});
     }
     res.status(200).setHeader("Content-Type", "application/json");
-    res.send(payload);
+    res.send(reply.payload);
   } catch {
     res.status(502).json({ jsonrpc: "2.0", id, error: { code: -32000, message: "the RPC node did not answer" } });
   }

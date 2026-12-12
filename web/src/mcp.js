@@ -235,7 +235,7 @@ function validate(schema, args) {
   }
 }
 
-export function ammTools(rpc) {
+export function ammTools(rpc, v2Rpc = rpc) {
   const entries = [
     tool("about", "Program, token units, data sources, scope and wallet review.", {}, () => ({
       ...network, site: "https://amm.leanclient.app/", docs: "https://amm.leanclient.app/agents", wrapped_sol_mint: address(amm.WSOL),
@@ -261,7 +261,7 @@ export function ammTools(rpc) {
       { ...amountArgs, wallet: keyArg("Public address of the wallet signer."),
         minimum_out: unitsArg("Positive minimum in output base units approved from the quote. Never loosen it on retry.") },
       (a) => swap(rpc, a, true)),
-    ...(V2_ENABLED ? v2Tools(rpc, { need, bytes, pk, read, keyArg, unitsArg, tool }) : []),
+    ...(V2_ENABLED ? v2Tools(v2Rpc, { need, bytes, pk, read, keyArg, unitsArg, tool }) : []),
   ];
   return {
     list: () => entries.map(({ run, ...schema }) => schema),

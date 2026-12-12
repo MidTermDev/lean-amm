@@ -1,21 +1,17 @@
 import { readFileSync } from "node:fs";
 import { Buffer } from "node:buffer";
 import { PROGRAM, ammTools, handleMcp, protocols } from "../src/mcp.js";
-import { V2_ENABLED } from "../src/v2deployment.js";
+import { readV2ForTools } from "./rpc.js";
 
-// Use the web app's fixed backend. No request can select the host, program or RPC method.
+// V1 reads stay on the fixed index relay. No request can select the host, program or RPC method.
 const win = {};
 try {
   new Function("window", readFileSync(new URL("../config.js", import.meta.url), "utf8"))(win);
 } catch { throw Error("AMM configuration unavailable"); }
 const { api, program } = win.LEAN_AMM;
-const tools = ammTools(async (method, params) => {
-  const v2Read = V2_ENABLED && (
-    (method === "getGenesisHash" && params.length === 0) ||
-    (method === "getMinimumBalanceForRentExemption" && params[0] === 165 && params[1]?.commitment === "confirmed")
-  );
+async function readV1(method, params) {
   if (program !== PROGRAM || !/^https:\/\/[a-z0-9.-]+\/?$/i.test(api) ||
-      (!v2Read && !["getProgramAccounts", "getMultipleAccounts"].includes(method))) throw Error();
+      !["getProgramAccounts", "getMultipleAccounts"].includes(method)) throw Error();
   const r = await fetch(new URL("/rpc", api), {
     method: "POST", redirect: "error", signal: AbortSignal.timeout(10000),
     headers: { "content-type": "application/json" },
@@ -25,7 +21,7 @@ const tools = ammTools(async (method, params) => {
   const j = await r.json();
   if (j?.error || j?.id !== 1 || j?.jsonrpc !== "2.0") throw Error();
   return j.result;
-});
+}
 
 export default async function handler(req, res) {
   res.setHeader("Cache-Control", "no-store");
@@ -46,6 +42,7 @@ export default async function handler(req, res) {
     message = JSON.parse(raw);
   } catch { return fail(400, -32700, "Invalid JSON"); }
   try {
+    const tools = ammTools(readV1, (method, params) => readV2ForTools(req, method, params));
     const out = await handleMcp(tools, message);
     if (!out) return res.status(202).end();
     return res.status(out.error?.code === -32600 ? 400 : 200).json(out);
