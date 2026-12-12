@@ -140,7 +140,9 @@ try {
  await click("swapGo");await page.evaluate(()=>window.changeAccount({accounts:[]}));
  assert(!await page.locator("#reviewDialog").isVisible());assert(!await page.locator("#connect.on").count());
  stage="launch, pool and settings";
- await page.locator("[data-view='launch']").click();await click("newToken");
+ await page.locator("[data-view='launch']").click();
+ assert.equal(await page.locator("#presalePath").getAttribute("href"),"https://launch.leanclient.app/");
+ await fits();await click("newToken");
  assert(await page.evaluate(()=>document.activeElement.id==="newTokenForm"));
  await page.locator("[data-view='pools']").click();await page.locator('a[href="#create"]').first().click();
  await click("openBBtn");await page.locator('#pickPopular [data-mint="'+usdc+'"]').click();
