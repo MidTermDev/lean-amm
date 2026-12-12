@@ -1,0 +1,216 @@
+<section id="connect">
+  <h2>Connect your agent</h2>
+  <p>Use the Lean AMM Model Context Protocol (MCP) server to find pools, inspect reserves and quote swaps on <strong>Solana mainnet, v1</strong>. You can do all three without a wallet. When you need to build a swap, the server can prepare one unsigned instruction for your app to review.</p>
+  <h3>Codex</h3>
+  <p>Run these commands in the terminal where you use Codex. The second command shows the saved connection.</p>
+  <pre><code>codex mcp add lean-amm --url https://amm.leanclient.app/mcp
+codex mcp get lean-amm</code></pre>
+  <p>Start a new Codex session and try this prompt.</p>
+  <pre><code>Use lean-amm to find up to three pools that trade wrapped SOL.
+Show both mint addresses, fees in basis points and the read slot.
+Only read pool data. Stop before building a swap.</code></pre>
+  <h3>Other MCP clients</h3>
+  <p>Add a remote server named <code>lean-amm</code>. Choose <strong>Streamable HTTP</strong> and paste <code>https://amm.leanclient.app/mcp</code> into the URL field. Leave authentication empty. Confirm that <code>tools/list</code> returns the <a href="#tools">five tools</a>.</p>
+  <p><strong class="warning">Keep signing in your wallet.</strong> Never paste a seed phrase, private key or credential into an agent prompt. Only <code>build_swap</code> needs your public wallet address. The server cannot sign or submit a transaction.</p>
+</section>
+
+<section id="first-call">
+  <h2>Test the connection</h2>
+  <p>Use this standalone terminal check to read the program address, network, units and supported operations. It makes no wallet request.</p>
+  <pre><code>curl -sS https://amm.leanclient.app/mcp \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  --data '{
+    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+    "params": {"name": "about", "arguments": {}}
+  }'</code></pre>
+  <p>First check for a JSON-RPC <code>error</code>. If <code>result.isError</code> is true, read the explanation in <code>result.content[0].text</code>. On success, parse that text as JSON. Expect <code>cluster</code> to be <code>mainnet-beta</code> and <code>version</code> to be <code>v1</code>.</p>
+  <details>
+    <summary>Inspect the tool schemas with curl</summary>
+    <pre><code>curl -sS https://amm.leanclient.app/mcp \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  --data '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'</code></pre>
+    <p>The schemas live under <code>result.tools</code>. Check each tool’s <code>inputSchema.required</code> and send only the listed properties.</p>
+  </details>
+  <details>
+    <summary>Implement the HTTP handshake</summary>
+    <p>Send one JSON-RPC 2.0 message per POST. Begin with <code>initialize</code> and send <code>notifications/initialized</code> without an ID. That notification returns HTTP 202 with an empty body. Use the negotiated <code>MCP-Protocol-Version</code> header for subsequent calls.</p>
+    <p>The endpoint accepts versions <code>2025-11-25</code>, <code>2025-06-18</code> and <code>2025-03-26</code>. It is stateless and returns JSON replies. No session cookie, client RPC URL or persistent stream is needed. The <a href="#example">Node example</a> includes the handshake.</p>
+  </details>
+</section>
+
+<section id="tools">
+  <h2>Five tools</h2>
+  <p>Use full base58 addresses. A mint identifies one token. A pool identifies one market for a pair. Several pools can trade the same pair at different prices.</p>
+  <div class="table-scroll" role="region" aria-label="Lean AMM tool arguments and results" tabindex="0">
+    <table>
+      <caption>Arguments for each tools/call request</caption>
+      <thead><tr><th scope="col">Tool</th><th scope="col">Arguments</th><th scope="col">What you get</th></tr></thead>
+      <tbody>
+        <tr><th scope="row"><code>about</code></th><td><code>{}</code></td><td>Program, wrapped SOL mint, units and limits.</td></tr>
+        <tr><th scope="row"><code>list_pools</code></th><td>Optional <code>mint</code>, <code>other_mint</code>, <code>limit</code>, <code>after</code></td><td>Pool addresses, token pairs, fees, reserves and a page cursor.</td></tr>
+        <tr><th scope="row"><code>get_pool</code></th><td><code>pool</code></td><td>Pool authority, mints, vaults, balances, reserves, share count and token programs.</td></tr>
+        <tr><th scope="row"><code>quote_swap</code></th><td><code>pool</code>, <code>input_mint</code>, <code>amount_in</code>, <code>slippage_bps</code></td><td>Expected output, minimum received and input fee for one direct swap.</td></tr>
+        <tr><th scope="row"><code>build_swap</code></th><td><code>pool</code>, <code>input_mint</code>, <code>amount_in</code>, <code>wallet</code>, <code>minimum_out</code></td><td>A fresh quote and one unsigned instruction with ordered accounts.</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <details>
+    <summary>Find a pair and page through results</summary>
+    <p>Supply <code>mint</code> to match either side. Add a different <code>other_mint</code> to select a pair in either order. The default page size is 20. Set <code>limit</code> from 1 to 50.</p>
+    <p>Use <code>next_after</code> as <code>after</code> with the same filters until the cursor is <code>null</code>. <code>count</code> covers this page. <code>skipped</code> counts records the scan could not validate. Subsequent pages can come from later slots.</p>
+  </details>
+  <details>
+    <summary>Read the pool and mint fields</summary>
+    <p>Compare <code>mint_a</code> and <code>mint_b</code> with the addresses you intended. Inspect <code>token_a</code> and <code>token_b</code> for <code>token_program</code>, <code>mint_authority</code> and <code>freeze_authority</code>. A non-null authority can retain control over issuance or freezing.</p>
+    <p><code>reserve_a</code> and <code>reserve_b</code> are the pool’s recorded balances for pricing. Compare them with <code>vault_balance_a</code> and <code>vault_balance_b</code>. A <code>launch_curve</code> also uses <code>virtual_a</code> and <code>virtual_b</code> to price trades. Only real tokens can be paid out. See <a href="/docs#launchpad">how curves work</a>.</p>
+  </details>
+</section>
+
+<section id="quote">
+  <h2>Verify a quote</h2>
+  <ol>
+    <li>Choose the pool by address in <a href="/#pools">Pools</a> or <code>list_pools</code>. Call <code>get_pool</code> and check both mints. The <code>input_mint</code> determines trade direction.</li>
+    <li>Convert amounts to base units with integer arithmetic. Send a positive decimal string, up to <code>18446744073709551615</code>. For a mint with six decimals, 2.5 tokens become <code>"2500000"</code>. Omit signs, commas, leading zeros and decimal points.</li>
+    <li>Choose <code>slippage_bps</code> as an integer from 0 to 5,000. One basis point is 0.01%. A value of 50 permits a 0.50% reduction from the quoted output, rounded down to whole units.</li>
+    <li>Verify <code>input_mint</code>, <code>output_mint</code>, <code>amount_in</code> and the two decimal counts. <code>fee_amount</code> is in input units. <code>amount_out</code> and <code>minimum_out</code> are in output units.</li>
+  </ol>
+  <p>For example, 0.01 wrapped SOL is <code>"10000000"</code> at nine decimals. If a sample quote returns 4,321 output units, 50 bps gives a minimum of <code>floor(4321 × 9950 / 10000) = 4299</code> units. Review the <a href="/docs#swaps">full pricing calculation</a> and <a href="/docs#fees">fee rounding</a>.</p>
+  <p>Each chain read reports a confirmed <code>slot</code>. A quote reads the pool, mints and vaults together at that slot. Reserves can change before execution. Recheck the quote if the user waits or changes the order.</p>
+</section>
+
+<section id="example">
+  <h2>Run a read-only example</h2>
+  <p>Save this script as <code>amm-read.mjs</code>. Use Node.js 20 or newer. The script requires no packages or wallet. Run <code>node amm-read.mjs</code> to see up to five wrapped SOL pools. Verify a pool and its output mint independently before using them.</p>
+  <p>Run <code>node amm-read.mjs POOL OUTPUT_MINT</code> again, replacing the two placeholders with the addresses you checked. It checks a quote for 0.01 wrapped SOL at 50 bps and verifies the fee and minimum with <code>BigInt</code>. The example stops at the quote.</p>
+  <details>
+    <summary>Copy the complete Node.js script</summary>
+    <pre><code>import assert from "node:assert/strict";
+
+const url = "https://amm.leanclient.app/mcp";
+const program = "AMXwyCL9aEBrbEWdMEi1ro89VCwPhNrQPdeRkGCf9n8E";
+const wsol = "So11111111111111111111111111111111111111112";
+const version = "2025-06-18";
+let nextId = 0;
+
+async function post(method, params, notify = false) {
+  const body = { jsonrpc: "2.0", method, params };
+  if (!notify) body.id = ++nextId;
+  const response = await fetch(url, {
+    method: "POST", redirect: "error",
+    headers: {
+      "Content-Type": "application/json",
+      "Accept": "application/json, text/event-stream",
+      "MCP-Protocol-Version": version
+    },
+    signal: AbortSignal.timeout(25000),
+    body: JSON.stringify(body)
+  });
+  if (!response.ok) throw Error("HTTP " + response.status);
+  if (notify) return;
+  const reply = await response.json();
+  assert.equal(reply.id, body.id);
+  if (reply.error) throw Error(reply.error.message);
+  return reply.result;
+}
+
+async function call(name, args) {
+  const r = await post("tools/call", { name, arguments: args });
+  const text = r.content[0].text;
+  if (r.isError) throw Error(text);
+  const data = JSON.parse(text);
+  assert.equal(data.cluster, "mainnet-beta");
+  assert.equal(data.version, "v1");
+  assert.equal(data.program, program);
+  return data;
+}
+
+const server = await post("initialize", {
+  protocolVersion: version, capabilities: {},
+  clientInfo: { name: "pool-reader", version: "1.0" }
+});
+assert.equal(server.protocolVersion, version);
+await post("notifications/initialized", {}, true);
+
+const [pool, output] = process.argv.slice(2);
+if (!pool) {
+  const page = await call("list_pools", { mint: wsol, limit: 5 });
+  console.table(page.pools.map(p =&gt; ({
+    pool: p.pool,
+    output: p.mint_a === wsol ? p.mint_b : p.mint_a,
+    fee_bps: p.fee_bps
+  })));
+  console.log("Slot", page.slot, "Next cursor", page.next_after);
+} else {
+  assert(output &amp;&amp; output !== wsol, "Supply the expected output mint");
+  const p = await call("get_pool", { pool });
+  assert.equal(p.pool, pool);
+  assert.deepEqual([p.mint_a, p.mint_b].sort(), [wsol, output].sort());
+  const q = await call("quote_swap", {
+    pool, input_mint: wsol, amount_in: "10000000", slippage_bps: 50
+  });
+  assert.equal(q.pool, pool);
+  assert.equal(q.input_mint, wsol);
+  assert.equal(q.output_mint, output);
+  assert.equal(q.amount_in, "10000000");
+  assert.equal(q.fee_bps, p.fee_bps);
+  assert.equal(q.slippage_bps, 50);
+  assert(q.slot &gt;= p.slot, "Older quote slot. Try again.");
+  const net = 10000000n * (10000n - BigInt(q.fee_bps)) / 10000n;
+  assert.equal(q.fee_amount, String(10000000n - net));
+  const minimum = BigInt(q.amount_out) * 9950n / 10000n;
+  assert(minimum &gt; 0n);
+  assert.equal(q.minimum_out, String(minimum));
+  console.log("Quote in base units", q);
+}</code></pre>
+  </details>
+</section>
+
+<section id="review">
+  <h2>Review an unsigned swap</h2>
+  <p>Call <code>build_swap</code> only after reviewing the quote. Preserve the same pool, input mint and input amount. Send the wallet’s public address and the approved positive <code>minimum_out</code>. The builder reads fresh state and rejects an output below that floor.</p>
+  <p>Both associated token accounts must already exist. Fund the input account first. Use wrapped SOL (WSOL) in a token account for SOL trades. The builder does not create accounts, wrap SOL, unwrap balances or handle accounts with required memos or enabled CPI guards.</p>
+  <ol>
+    <li>Check <code>instruction.program_id</code> against the v1 mainnet program <code>AMXwyCL9aEBrbEWdMEi1ro89VCwPhNrQPdeRkGCf9n8E</code>. Review <a href="/docs#proofs">the build and proof scope</a> separately. An upgrade can change the code at that address.</li>
+    <li>Decode <code>instruction.data_base64</code> and verify <code>instruction.accounts</code> against independently read pool and token accounts. Check the signer, write permissions, direction, amount and minimum.</li>
+    <li>Assemble the transaction locally. Check all added instructions, fees and balance changes. Simulate it with a fresh blockhash before requesting explicit wallet approval.</li>
+  </ol>
+  <details>
+    <summary>Check the 18 instruction bytes and 11 accounts</summary>
+    <p>Byte 0 is <code>2</code>. Byte 1 is <code>0</code> for A to B or <code>1</code> for B to A. Read the input amount at offset 2 and minimum output at offset 10 as unsigned 64-bit little-endian integers. Compare both with the approved values.</p>
+    <p>Each ordered account has <code>pubkey</code>, <code>is_signer</code> and <code>is_writable</code>. The wallet is the only signer on the swap instruction.</p>
+    <ol>
+      <li>Wallet signer, read-only in this instruction.</li>
+      <li>Pool, writable.</li>
+      <li>Pool authority, read-only.</li>
+      <li>Input mint, read-only.</li>
+      <li>Output mint, read-only.</li>
+      <li>Input vault, writable.</li>
+      <li>Output vault, writable.</li>
+      <li>Wallet’s input token account, writable.</li>
+      <li>Wallet’s output token account, writable.</li>
+      <li>Input token program, read-only.</li>
+      <li>Output token program, read-only.</li>
+    </ol>
+    <p>The last two addresses can match. Derive each wallet account using its mint and token program. Check the pool authority and vault addresses against the <a href="/docs#developers">v1 pool layout</a>.</p>
+  </details>
+  <p><strong class="warning">If the price moves below the approved minimum, stop.</strong> Ask for a fresh review before changing that limit. See <a href="/docs#risks">the wallet checklist</a>.</p>
+</section>
+
+<section id="troubleshooting">
+  <h2>Common issues</h2>
+  <details>
+    <summary>Why is the app quote different?</summary>
+    <p>The MCP server quotes one v1 pool at a time. The <a href="/#swap">swap page</a> can compare routes across pools and include staking steps. Check the route, mints, fees and read slots before comparing outputs. The <a href="/docs#v2">v2 preview</a> is outside these tools.</p>
+  </details>
+  <details>
+    <summary>Why did a quote or build fail?</summary>
+    <p>Check the direction, decimal counts, supported <a href="/docs#tokens">mint extensions</a> and actual reserves. Small amounts can round the output or minimum to zero. An instruction also requires two initialized wallet token accounts and enough input tokens. After a chain read error, refresh the pool before retrying.</p>
+  </details>
+  <details>
+    <summary>Why did the endpoint reject my request?</summary>
+    <p>HTTP 405 means the endpoint needs POST. For 415, send <code>Content-Type: application/json</code>. For 413, keep each message within 16 KiB. Check the negotiated version and JSON-RPC envelope for 400.</p>
+    <p>Browser calls from another origin receive 403. Use a server-side MCP client for your integration. Keep credentials out of tool arguments.</p>
+  </details>
+</section>

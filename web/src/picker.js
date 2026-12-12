@@ -66,7 +66,7 @@ async function render(query) {
   const found = (await tokens.search(q)).filter((t) => t.mint !== exclude);
   if (byId("pickSearch").value.trim() !== q) return;
   let html = found.slice(0, 40).map((t) => row(t, held.get(t.mint))).join("");
-  if (!found.length && tokens.isAddress(q)) {
+  if (!found.length && tokens.isAddress(q) && q !== exclude) {
     html = `<button type="button" class="trow" data-mint="${esc(q)}"><span class="ticon blank">?</span><span class="tname"><b>${tokens.short(q)}</b><span class="badge warn">unlisted</span><small>Not in Jupiter's list: use this mint address as it is</small></span></button>`;
   }
   list.innerHTML = html || `<div class="psec">No token matches “${esc(q)}”</div>`;

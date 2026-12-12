@@ -7,6 +7,7 @@ import { getWallets } from "@wallet-standard/app";
 import * as amm from "./amm.js";
 import * as tokens from "./tokens.js";
 import * as sp from "./stakepool.js";
+import { parseUnits, plain, viaPools, routeRate, refreshTrade, freshPool } from "./trade.js";
 import { createChart, CrosshairMode } from "lightweight-charts";
 import { pickToken, setUpPicker, icon, guardIcons } from "./picker.js";
 
@@ -27,6 +28,15 @@ const settings = {
   prio: Number(store.get("amm.prio", 20000)),
 };
 const rpcUrl = () => settings.rpc || (API ? API + "/rpc" : absolute(cfg.rpc || "/api/rpc"));
+if (!Number.isSafeInteger(settings.slip) || settings.slip < 1 || settings.slip > 5000) settings.slip = 50;
+if (!Number.isSafeInteger(settings.prio) || settings.prio < 0) settings.prio = 20000;
+const validReader = s => {
+  try {
+    const u = new URL(s);
+    return !u.username && !u.password && (u.protocol === "https:" || (u.protocol === "http:" && ["127.0.0.1","localhost"].includes(u.hostname)));
+  } catch { return false; }
+};
+if (settings.rpc && !validReader(settings.rpc)) settings.rpc = "";
 let connection = new Connection(rpcUrl(), "confirmed");
 const program = new PublicKey(cfg.program);
 const chain = "solana:mainnet";
@@ -37,13 +47,6 @@ const sym = (m) => tokens.label(m);
 
 // ------------------------------------------------------------------ amounts
 
-function parseUnits(text, decimals) {
-  const t = String(text).trim().replace(/,/g, "");
-  if (decimals == null || !/^\d*\.?\d*$/.test(t) || t === "" || t === ".") return null;
-  const [w, f = ""] = t.split(".");
-  if (f.length > decimals) return null;
-  return BigInt(w || "0") * 10n ** BigInt(decimals) + BigInt((f + "0".repeat(decimals)).slice(0, decimals) || "0");
-}
 function fmt(units, decimals, digits = 6) {
   if (units == null || decimals == null) return "–";
   const u = units < 0n ? -units : units;
@@ -53,14 +56,18 @@ function fmt(units, decimals, digits = 6) {
   const frac = (u % base).toString().padStart(decimals, "0").slice(0, Math.min(decimals, d)).replace(/0+$/, "");
   return (units < 0n ? "-" : "") + whole.toLocaleString("en-US") + (frac ? "." + frac : "");
 }
-const plain = (units, decimals) => fmt(units, decimals, decimals).replace(/,/g, "");
 const ratio = (a, decA, b, decB) => Number(a) / 10 ** decA / (Number(b) / 10 ** decB);
-const num = (x) => (!isFinite(x) || x === 0 ? "–" : x >= 1000 ? x.toLocaleString("en-US", { maximumFractionDigits: 2 }) : x >= 1 ? x.toPrecision(6).replace(/\.?0+$/, "") : x.toPrecision(4));
+const num = (x) => (!isFinite(x) || x === 0 ? "–" : x.toLocaleString("en-US", x >= 1000 ? { maximumFractionDigits:2 }
+  : { maximumSignificantDigits:x >= 1 ? 6 : 4, useGrouping:false }));
 const dollars = (v) => v >= 1e6 ? "$" + (v / 1e6).toFixed(2) + "M" : v >= 1e3 ? "$" + (v / 1e3).toFixed(1) + "K" : "$" + v.toLocaleString("en-US", { maximumFractionDigits: v < 1 ? 4 : 2 });
 const usdOf = (units, decimals, mint) => { const p = tokens.info(mint).usd; return p && units != null && decimals != null ? (Number(units) / 10 ** decimals) * p : null; };
 const usdText = (units, decimals, mint) => { const v = usdOf(units, decimals, mint); return v == null ? "" : "≈ " + dollars(v); };
 
 function tokenButton(el, mint, prompt = "Select token") {
+  if (el.id === "swapInBtn" || el.id === "swapOutBtn") {
+    const action = el.id === "swapInBtn" ? "Choose token to pay" : "Choose token to receive";
+    el.setAttribute("aria-label", mint ? action + ", " + sym(mint) : action);
+  }
   const caret = `<svg class="caret" viewBox="0 0 5 3" aria-hidden="true"><path fill="currentColor" d="M0 0h5v1H4v1H3v1H2V2H1V1H0z"/></svg>`;
   if (!mint) { el.classList.add("empty"); el.innerHTML = `${esc(prompt)} ${caret}`; return; }
   el.classList.remove("empty");
@@ -70,7 +77,8 @@ function tokenButton(el, mint, prompt = "Select token") {
 
 // ------------------------------------------------------------------ the wallet
 
-let wallet = null, account = null, user = null;
+let wallet = null, account = null, user = null, activeTx = false;
+let detachWallet, balanceRequest = 0, openRequest = 0, poolRequest = 0, readError = false, stakeError = false;
 const wallets = getWallets();
 const usable = () => wallets.get().filter((w) => w.chains?.some((c) => c.startsWith("solana:")) && w.features["standard:connect"] && w.features["solana:signTransaction"]);
 
@@ -101,22 +109,42 @@ wallets.on("register", showWallets);
 const askWallet = () => { showWallets(); $("walletDialog").showModal(); };
 
 function onWallet() {
+  detachWallet?.();
+  detachWallet = wallet?.features["standard:events"]?.on("change", (event) => {
+    if (!event.accounts || event.accounts.some(a => a.address === account?.address)) return;
+    wallet = account = user = null;
+    store.set("amm.wallet", "");
+    onWallet();
+    toast("Wallet account changed", "Reconnect to load the new account.", "bad");
+  });
   const c = $("connect");
   c.classList.toggle("on", !!user);
-  c.innerHTML = user ? `<span class="dot"></span>${tokens.short(user)}` : "Connect";
+  c.innerHTML = user ? `<span class="dot"></span>${tokens.short(user)}` : "Connect wallet";
   c.title = user ? "Disconnect" : "";
   held = null;
-  refreshBalances().then(render);
+  balances = { sol:0n, tokens:new Map() };
+  unstakes = [];
+  reviewed = null;
+  $("reviewDialog").close();
+  render();
+  Promise.allSettled([refreshBalances(),loadUnstakes()]).then(render);
 }
 
-async function walletSign(tx) {
+async function walletSign(tx, check) {
   const bytes = tx.serialize({ requireAllSignatures: false, verifySignatures: false });
   const [out] = await wallet.features["solana:signTransaction"].signTransaction({ transaction: bytes, account, chain });
-  return connection.sendRawTransaction(out.signedTransaction, { maxRetries: 5, skipPreflight: false });
+  check();
+  return connection.sendRawTransaction(out.signedTransaction, { maxRetries: 5, skipPreflight: false, preflightCommitment:"confirmed" });
 }
 
 let held = null;
-const heldTokens = async () => { if (!user) return null; if (!held) held = await tokens.walletTokens(connection, user); return held; };
+const heldTokens = async () => {
+  const payer = user, reader = connection;
+  if (!payer) return null;
+  const list = held ?? await tokens.walletTokens(reader, payer);
+  if (payer !== user || reader !== connection) return null;
+  return held = list;
+};
 
 // ------------------------------------------------------------------ state
 
@@ -143,22 +171,26 @@ function ownAuthority(p) {
 }
 
 async function loadPools() {
+  const request = ++poolRequest;
+  let result;
   try {
     if (API && !settings.rpc) {
       const r = await fetch(API + "/pools", { signal: AbortSignal.timeout(15000) });
       if (!r.ok) throw new Error(`backend ${r.status}`);
       const d = await r.json();
       for (const t of Object.values(d.tokens || {})) tokens.remember(t);
-      pools = d.pools.map(asPool);
+      result = d.pools.map(asPool);
     } else {
       const found = await amm.fetchPools(connection, program);
       const mints = found.flatMap((p) => [p.mintA, p.mintB]);
       const infos = [];
       for (let i = 0; i < mints.length; i += 100) infos.push(...(await connection.getMultipleAccountsInfo(mints.slice(i, i + 100))));
       await tokens.lookup(mints);
-      pools = found.map((p, k) => ({ ...p, progA: infos[2 * k]?.owner || amm.TOKEN, progB: infos[2 * k + 1]?.owner || amm.TOKEN }));
+      result = found.map((p, k) => ({ ...p, progA: infos[2 * k]?.owner || amm.TOKEN, progB: infos[2 * k + 1]?.owner || amm.TOKEN }));
     }
-    pools = pools.filter(ownAuthority);
+    if (request !== poolRequest) return;
+    pools = result.filter(p => ownAuthority(p) && p.fee >= 0 && p.fee <= 1000);
+    readError = false;
     pools.sort((x, y) => tvlOf(y) - tvlOf(x));
     if (!loadedOnce) {
       loadedOnce = true;
@@ -166,22 +198,34 @@ async function loadPools() {
       if (!sel.to && first) { sel.from = key(first.mintA) === SOL ? SOL : key(first.mintB) === SOL ? SOL : key(first.mintA); sel.to = key(sel.from === key(first.mintA) ? first.mintB : first.mintA); }
     }
   } catch (e) {
-    if (!pools.length) $("poolList").innerHTML = `<div class="empty-state">Couldn't read the pools: ${esc(e.message || e)}. Retrying…</div>`;
+    if (request !== poolRequest) return;
+    readError = true;
   }
-  await loadStakePool().catch(() => {});
-  await refreshBalances().catch(() => {});
   render();
+  await loadStakePool().catch(() => {
+    if (request === poolRequest) { stakePool = null; reserveFree = 0n; stakeError = true; }
+  });
+  if (request !== poolRequest) return;
+  await refreshBalances().catch(() => {});
+  if (request !== poolRequest) return;
+  render();
+  if (!$("view-token").hidden && tk.mint) { renderTokenHead(); refreshToken(); }
 }
 
 /** lSOL's stake pool, and what its reserve can pay out now (less the reserve's own rent). */
 async function loadStakePool() {
   if (!cfg.lsol?.pool) return;
   const address = new PublicKey(cfg.lsol.pool);
-  const acc = await connection.getAccountInfo(address);
-  if (!acc) return;
-  stakePool = sp.parseStakePool(address, acc.data);
-  const reserve = await connection.getAccountInfo(stakePool.reserve);
-  reserveFree = reserve ? BigInt(reserve.lamports) - 2_282_880n : 0n;
+  const reader = connection;
+  const acc = await reader.getAccountInfo(address);
+  if (!acc?.owner.equals(sp.STAKE_POOL_PROGRAM)) throw Error("Staking is unavailable.");
+  const current = sp.parseStakePool(address, acc.data);
+  if (!current?.mint.equals(new PublicKey(LSOL)) || !current.tokenProgram.equals(amm.TOKEN)) throw Error("Unexpected stake pool.");
+  const reserve = await reader.getAccountInfo(current.reserve);
+  if (reader !== connection) return;
+  stakePool = current;
+  stakeError = false;
+  reserveFree = reserve?.owner.equals(sp.STAKE_PROGRAM) ? BigInt(reserve.lamports) - 2_282_880n : 0n;
   if (reserveFree < 0n) reserveFree = 0n;
   epoch = await connection.getEpochInfo().catch(() => epoch);
   if (!stakeRent) stakeRent = await connection.getMinimumBalanceForRentExemption(sp.STAKE_ACCOUNT_SIZE).catch(() => 0);
@@ -192,7 +236,8 @@ async function loadStakePool() {
 }
 
 async function refreshBalances() {
-  if (!user) return;
+  const payer = user, reader = connection, request = ++balanceRequest;
+  if (!payer) return;
   const accs = new Set();
   for (const p of pools) { const u = amm.userAccounts(p, user); accs.add(u.a.toBase58()); accs.add(u.b.toBase58()); accs.add(u.lp.toBase58()); }
   for (const [m, info] of [[open.a, open.infoA], [open.b, open.infoB]]) if (m && info) accs.add(amm.ataOf(user, new PublicKey(m), info.owner).toBase58());
@@ -203,7 +248,8 @@ async function refreshBalances() {
     const infos = await connection.getMultipleAccountsInfo(keys.slice(i, i + 100));
     infos.forEach((x, k) => map.set(keys[i + k].toBase58(), x && x.data.length >= 72 ? x.data.readBigUInt64LE(64) : 0n));
   }
-  balances = { sol: BigInt(await connection.getBalance(user)), tokens: map };
+  const sol = BigInt(await reader.getBalance(payer));
+  if (payer === user && reader === connection && request === balanceRequest) balances = { sol, tokens: map };
 }
 
 function spendableOf(mint, tokenProgram) {
@@ -237,7 +283,9 @@ let stakePool = null, reserveFree = 0n, epoch = null, stakeRent = 0, unstakes = 
 /** The wallet's stake accounts (it is their withdrawer): unstakes on their way, or ready to claim. */
 async function loadUnstakes() {
   if (!user) { unstakes = []; return; }
-  const list = await connection.getProgramAccounts(sp.STAKE_PROGRAM, { filters: [{ dataSize: sp.STAKE_ACCOUNT_SIZE }, { memcmp: { offset: 44, bytes: user.toBase58() } }] });
+  const payer = user, reader = connection;
+  const list = await reader.getProgramAccounts(sp.STAKE_PROGRAM, { filters: [{ dataSize: sp.STAKE_ACCOUNT_SIZE }, { memcmp: { offset: 44, bytes: user.toBase58() } }] });
+  if (payer !== user || reader !== connection) return;
   unstakes = list.map((a) => sp.parseStakeAccount(a.pubkey, a.account.lamports, a.account.data)).filter((x) => x && x.withdrawer.equals(user));
 }
 const reserveSol = () => (reserveFree > 0n ? num(Number(reserveFree) / 1e9) : "0");
@@ -259,13 +307,12 @@ function routes(from, to, amount) {
   const mids = new Set(pools.flatMap((p) => [key(p.mintA), key(p.mintB)]));
   for (const m of mids) {
     if (m === from || m === to) continue;
-    const r1 = route(from, m, amount), r2 = route(m, to, null);
-    if (!r1.best || !r2.best) continue;
-    const p1 = r1.best.p, p2 = r2.best.p, a1 = r1.best.aToB, a2 = r2.best.aToB;
-    const mid = amount ? amm.atLeast(r1.best.out, settings.slip) : 0n;
-    const o = amount ? amm.poolSwapOut(p2, a2, mid) : 0n;
-    out.push({ kind: "hop", via: m, p: p1, p2, aToB: a1, aToB2: a2, mid, midOut: r1.best.out, out: o, fee: p1.fee + p2.fee,
-      decIn: a1 ? p1.decA : p1.decB, decOut: a2 ? p2.decB : p2.decA, progIn: a1 ? p1.progA : p1.progB, progOut: a2 ? p2.progB : p2.progA });
+    const first = route(from, m, amount).best;
+    if (!first) continue;
+    const second = route(m, to, amount ? amm.atLeast(first.out, settings.slip) : null).best;
+    if (!second) continue;
+    const both = viaPools(first, second, settings.slip);
+    if (both) out.push(both);
   }
   if (!stakePool || !LSOL) return out;
   if (from === SOL && to === LSOL) out.push({ kind: "stake", out: amount ? sp.depositQuote(stakePool, amount) : 0n, fee: 0, decIn: 9, decOut: 9, progIn: T, progOut: T });
@@ -274,19 +321,20 @@ function routes(from, to, amount) {
     if (o <= reserveFree) out.push({ kind: "unstake", out: o, fee: 10, decIn: 9, decOut: 9, progIn: T, progOut: T });
   }
   if (from === SOL && to !== LSOL) {
-    const r = route(LSOL, to, null).best;
+    const minted = amount ? sp.depositQuote(stakePool, amount) : null;
+    const r = route(LSOL, to, minted).best;
     if (r) {
       const p = r.p, aIsL = key(p.mintA) === LSOL, q = amount ? sp.buyQuote(stakePool, p, amount) : null;
       out.push({ kind: "buy", p, q, out: q ? q.out : 0n, fee: p.fee, decIn: 9, decOut: aIsL ? p.decB : p.decA, progIn: T, progOut: aIsL ? p.progB : p.progA });
     }
   }
   if (to === SOL && from !== LSOL) {
-    const r = route(from, LSOL, null).best;
+    const r = route(from, LSOL, amount).best;
     if (r) {
       const p = r.p, aIsL = key(p.mintA) === LSOL, q = amount ? sp.sellQuote(stakePool, p, amount) : null;
       const minL = q ? amm.atLeast(q.lsol, settings.slip) : 0n;
       if (q && sp.withdrawQuote(stakePool, minL) > reserveFree) out.short = { lsol: q.lsol, p };
-      else out.push({ kind: "sell", p, q, minL, out: q ? q.out : 0n, fee: p.fee, decIn: aIsL ? p.decB : p.decA, decOut: 9, progIn: aIsL ? p.progB : p.progA, progOut: T });
+      else out.push({ kind: "sell", p, q, minL, out: q ? sp.withdrawQuote(stakePool, minL) : 0n, fee: p.fee, decIn: aIsL ? p.decB : p.decA, decOut: 9, progIn: aIsL ? p.progB : p.progA, progOut: T });
     }
   }
   return out;
@@ -305,10 +353,7 @@ function quote() {
   const out = best && amount ? best.out : 0n;
   let impact = 0, spot = null;
   if (best) {
-    // the price for a sliver, through the same route: the impact is how far this amount falls short of it
-    const probe = BigInt(10) ** BigInt(Math.max(0, decIn - 3)) || 1n;
-    const pr = routes(sel.from, sel.to, probe).find((r) => r.kind === best.kind && r.via === best.via);
-    if (pr && pr.out) spot = ratio(pr.out, decOut, probe, decIn);
+    spot = routeRate(best,settings.slip,stakePool);
     if (spot && amount && out) impact = Math.max(0, 1 - ratio(out, decOut, amount, decIn) / spot);
   }
   const min = !best || !out ? 0n : best.kind === "sell" ? sp.withdrawQuote(stakePool, best.minL)
@@ -318,14 +363,15 @@ function quote() {
 }
 
 /** The transaction for a quote's route. */
-function buildSwap(q) {
-  const b = q.best;
-  if (b.kind === "amm") return amm.swapTx(program, b.p, user, b.aToB, q.amount, q.min, settings.prio);
-  if (b.kind === "hop") return amm.swap2Tx(program, b.p, b.aToB, b.p2, b.aToB2, user, q.amount, b.mid, q.min, settings.prio);
-  if (b.kind === "stake") return sp.stakeTx(stakePool, user, q.amount, settings.prio);
-  if (b.kind === "unstake") return sp.unstakeTx(stakePool, user, q.amount, settings.prio);
-  if (b.kind === "buy") return sp.buyTx(program, stakePool, b.p, user, q.amount, q.min, settings.prio);
-  return sp.sellTx(program, stakePool, b.p, user, q.amount, b.minL, settings.prio);
+async function buildSwap(q, previousStake) {
+  const b = q.best, payer = user, priority = settings.prio;
+  const current = await refreshTrade(connection, program, q, previousStake);
+  if (b.kind === "amm") return amm.swapTx(program, b.p, payer, b.aToB, q.amount, q.min, priority);
+  if (b.kind === "hop") return amm.swap2Tx(program, b.p, b.aToB, b.p2, b.aToB2, payer, q.amount, b.mid, q.min, priority);
+  if (b.kind === "stake") return sp.stakeTx(current, payer, q.amount, priority);
+  if (b.kind === "unstake") return sp.unstakeTx(current, payer, q.amount, priority);
+  if (b.kind === "buy") return sp.buyTx(program, current, b.p, payer, q.amount, q.min, priority);
+  return sp.sellTx(program, current, b.p, payer, q.amount, b.minL, priority);
 }
 /** How far below lSOL's own value an lSOL → SOL trade on the market pays (0 when it isn't one). */
 function lsolDiscount(q) {
@@ -349,7 +395,13 @@ function renderSwap() {
   $("swapBalWrap").textContent = user && q.decIn != null ? `Balance ${fmt(q.bal, q.decIn)}` : "";
   const outBal = user && sel.to && q.decOut != null ? spendableOf(sel.to, q.progOut) : null;
   $("swapOutBal").textContent = outBal != null ? `Balance ${fmt(outBal, q.decOut)}` : "";
-  $("swapOut").value = q.out ? fmt(q.out, q.decOut, q.decOut > 6 ? 6 : q.decOut) : "";
+  $("swapOut").value = q.out ? plain(q.out, q.decOut) : "";
+  $("swapOut").title = $("swapOut").value;
+  for (const el of [$("swapIn"),$("swapOut")]) el.dataset.size = el.value.length > 14 ? "long" : el.value.length > 8 ? "medium" : "";
+  $("swapFlip").disabled = !sel.to;
+  $("swapHalf").parentElement.hidden = !user;
+  const invalidAmount = !!$("swapIn").value.trim() && q.decIn != null && q.amount == null;
+  $("swapIn").setAttribute("aria-invalid", invalidAmount);
   const inUsd = q.amount ? usdOf(q.amount, q.decIn, sel.from) : null, outUsd = q.out ? usdOf(q.out, q.decOut, sel.to) : null;
   $("swapInUsd").innerHTML = inUsd != null ? "≈ " + dollars(inUsd) : "&nbsp;";
   $("swapOutUsd").innerHTML = outUsd != null ? "≈ " + dollars(outUsd) : "&nbsp;";
@@ -362,7 +414,7 @@ function renderSwap() {
     const [a, b, x] = sel.inverted ? [sel.to, sel.from, 1 / q.spot] : [sel.from, sel.to, q.spot];
     const unitUsd = usdOf(10n ** BigInt(sel.inverted ? q.decOut : q.decIn), sel.inverted ? q.decOut : q.decIn, a);
     $("rateBtn").innerHTML = `1 ${esc(sym(a))} = ${num(x)} ${esc(sym(b))}${unitUsd ? ` <span style="color:var(--ink-3)">(${dollars(unitUsd)})</span>` : ""} <span aria-hidden="true">⇄</span>`;
-    $("impactLine").textContent = q.amount && q.out ? `${(q.impact * 100).toFixed(2)}% impact` : "";
+    $("impactLine").textContent = q.amount && q.out && q.best.p ? `${(q.impact * 100).toFixed(2)}% impact` : "";
     $("impactLine").className = "impact num " + (q.amount && q.out ? impactClass(q.impact) : "");
   } else { $("rateBtn").innerHTML = ""; $("impactLine").textContent = ""; }
 
@@ -371,14 +423,29 @@ function renderSwap() {
     const b = q.best, cp = b.p;
     const poolLink = (x) => `<a href="${solscan("account", x.address.toBase58())}" target="_blank" rel="noopener">${tokens.short(x.address)}</a>`;
     if (q.amount && q.out) {
-      facts += fact(b.kind === "sell" ? "Minimum received (SOL)" : "Minimum received", `${fmt(q.min, q.decOut)} ${esc(sym(sel.to))}`);
-      facts += fact("Price impact", `${(q.impact * 100).toFixed(2)}%`, impactClass(q.impact));
+      if (b.kind === "sell") facts += fact("Minimum lSOL to redeem", plain(b.minL, 9) + " lSOL");
+      if (!["sell","stake","unstake"].includes(b.kind)) facts += fact("Minimum received", `${plain(q.min, q.decOut)} ${esc(sym(sel.to))}`);
+      else facts += fact("Stake pool conversion", "Estimate only. No minimum on the conversion.", "warn");
+      if (q.spot && cp) facts += fact("Price impact", `${(q.impact * 100).toFixed(2)}%`, impactClass(q.impact));
+      if (b.kind === "hop") {
+        facts += fact("Second pool spends", plain(b.mid, b.decMid) + " " + esc(sym(b.via)));
+        if (b.midOut > b.mid) facts += fact("Estimated remainder", plain(b.midOut - b.mid, b.decMid) + " " + esc(sym(b.via)));
+      }
+      if (b.kind === "sell" && b.q.lsol > b.minL) facts += fact("Estimated remainder", plain(b.q.lsol - b.minL, 9) + " lSOL");
+      if (b.kind === "buy") {
+        facts += fact("Swap spends", plain(b.q.spend, 9) + " lSOL");
+        facts += fact("Estimated remainder", plain(b.q.minted - b.q.spend, 9) + " lSOL");
+      }
     }
-    if (cp) facts += fact("Pool fee (to liquidity providers)", `${b.fee / 100}%`, b.fee === 0 ? "good" : "");
-    if (b.kind === "hop" && q.amount && b.midOut > b.mid) facts += fact(`Left in your wallet, at most`, `${fmt(b.midOut - b.mid, tokens.info(b.via).decimals ?? 9, 6)} ${esc(sym(b.via))}`);
-    if (b.kind === "unstake" || b.kind === "sell") facts += fact("lSOL withdrawal fee", "0.1%");
-    facts += fact("Platform fee", "0", "good");
-    if (b.kind !== "stake" && b.kind !== "unstake") facts += fact("Slippage tolerance", `${settings.slip / 100}%`);
+    if (cp) facts += fact(b.p2 ? "First pool fee" : "Pool fee", `${cp.fee / 100}%`, cp.fee === 0 ? "good" : "");
+    if (b.p2) facts += fact("Second pool fee", `${b.p2.fee / 100}%`, b.p2.fee === 0 ? "good" : "");
+    if (stakePool && !["amm","hop"].includes(b.kind)) {
+      const withdraw = b.kind === "unstake" || b.kind === "sell";
+      const f = withdraw ? stakePool.solWithdrawalFee : stakePool.solDepositFee;
+      facts += fact(withdraw ? "lSOL withdrawal fee" : "SOL deposit fee", f.denominator && f.numerator ? num(100 * Number(f.numerator) / Number(f.denominator)) + "%" : "0%");
+    }
+    facts += fact("Platform fee", "0%", "good");
+    if (b.kind !== "stake" && b.kind !== "unstake") facts += fact(b.kind === "hop" ? "Slippage per pool" : "Slippage tolerance", `${settings.slip / 100}%`);
     const route_ = b.kind === "amm" ? `${esc(sym(cp.mintA))} / ${esc(sym(cp.mintB))} pool · ${poolLink(cp)}`
       : b.kind === "stake" ? "Staked with the Lean validator, at lSOL's rate"
       : b.kind === "unstake" ? "Withdrawn from lSOL's reserve, at lSOL's rate"
@@ -386,30 +453,35 @@ function renderSwap() {
       : b.kind === "buy" ? `SOL staked into lSOL, then the lSOL / ${esc(sym(sel.to))} pool · ${poolLink(cp)}`
       : `The ${esc(sym(sel.from))} / lSOL pool · ${poolLink(cp)}, then the lSOL withdrawn as SOL`;
     facts += fact("Route", route_);
-    if (stakePool && (b.kind !== "amm")) facts += fact("lSOL rate", `1 lSOL = ${sp.rate(stakePool).toFixed(6)} SOL`);
+    if (stakePool && !["amm","hop"].includes(b.kind)) facts += fact("lSOL rate", `1 lSOL = ${sp.rate(stakePool).toFixed(6)} SOL`);
   }
   $("swapFacts").innerHTML = facts;
   $("more").hidden = !q.best;
 
   const go = $("swapGo");
   let label, ok = false, danger = false;
-  if (!user) { label = "Connect a wallet"; ok = true; }
+  if (!user) { label = "Connect wallet"; ok = true; }
+  else if (invalidAmount) label = "Check the amount";
   else if (!sel.to) label = "Select a token";
   else if (q.short) label = "Not enough instant SOL right now";
   else if (!q.best) label = q.count ? "Pool is empty" : "No pool for this pair";
   else if (!q.amount) label = "Enter an amount";
   else if (q.amount > q.bal) label = `Insufficient ${sym(sel.from)}`;
-  else if (!q.out) label = "Amount too small";
+  else if (!q.out || !q.min) label = "Amount too small";
   else if (q.best.kind === "amm" && lsolDiscount(q) > 0.03) { ok = true; danger = true; label = `Sell ${(lsolDiscount(q) * 100).toFixed(1)}% below lSOL's value`; }
   else { ok = true; danger = q.impact > 0.15; label = danger ? "Swap anyway (high price impact)" : q.impact > 0.05 ? "Swap (high price impact)" : "Review swap"; }
   go.textContent = label; go.disabled = !ok; go.classList.toggle("danger", danger);
 
   const note = $("swapNote");
   const disc = lsolDiscount(q);
-  if (q.short) note.innerHTML = `Selling for SOL pays out of lSOL's instant reserve, which has ${reserveSol()} SOL until it refills ${inHours(epochHoursLeft())}. <a href="#" id="sellForLsol">Sell for lSOL instead</a> (worth ${fmt(sp.withdrawQuote(stakePool, q.short.lsol), 9, 4)} SOL), then unstake it at full value.`;
-  else if (disc > 0.01 && q.best.kind === "hop") note.innerHTML = `<span class="warn">Routed through the SOL / lSOL market, which pays ${(disc * 100).toFixed(1)}% less than lSOL is worth.</span> <a href="#" id="sellForLsol">Sell for lSOL instead</a> (worth ${fmt(sp.withdrawQuote(stakePool, q.best.midOut), 9, 4)} SOL), then unstake it at full value.`;
-  else if (disc > 0.01) note.innerHTML = `<span class="warn">This market pays ${(disc * 100).toFixed(1)}% less than your lSOL is worth.</span> <a href="#stake" id="toUnstake">Unstake at full value instead</a>: ${fmt(sp.stakeWithdrawQuote(stakePool, q.amount), 9, 4)} SOL, ready ${inHours(epochHoursLeft())}.`;
-  else if (sel.to && !q.best) note.innerHTML = `No pool trades ${esc(sym(sel.from))} for ${esc(sym(sel.to))} yet. <a href="#create" id="openThis">Open one</a> and earn its fees.`;
+  if (invalidAmount) note.textContent = `Enter a positive decimal number with up to ${q.decIn} decimal places. Use a period for the decimal point.`;
+  else if (readError && !pools.length && !q.best) note.textContent = "Pool data is unavailable. Retrying shortly.";
+  else if (sel.to && !loadedOnce && !q.best) note.textContent = "Checking routes…";
+  else if (q.amount && q.best && (!q.out || !q.min)) note.textContent = "This amount produces no usable minimum. Adjust it or pick a different pair.";
+  else if (q.short) note.innerHTML = `Selling for SOL pays out of lSOL's instant reserve, which has ${reserveSol()} SOL until it refills ${inHours(epochHoursLeft())}. <a href="#" id="sellForLsol">Sell for lSOL instead</a> (worth ${fmt(sp.withdrawQuote(stakePool, q.short.lsol), 9, 4)} SOL), then unstake after cooldown.`;
+  else if (disc > 0.01 && q.best.kind === "hop") note.innerHTML = `<span class="warn">Routed through the SOL / lSOL market, which pays ${(disc * 100).toFixed(1)}% less than lSOL is worth.</span> <a href="#" id="sellForLsol">Sell for lSOL instead</a> (worth ${fmt(sp.withdrawQuote(stakePool, q.best.midOut), 9, 4)} SOL), then unstake after cooldown.`;
+  else if (disc > 0.01) note.innerHTML = `<span class="warn">This market pays ${(disc * 100).toFixed(1)}% less than your lSOL is worth.</span> <a href="#stake" id="toUnstake">Unstake after cooldown</a>: ${fmt(sp.stakeWithdrawQuote(stakePool, q.amount), 9, 4)} SOL, ready ${inHours(epochHoursLeft())}.`;
+  else if (sel.to && !q.best) note.innerHTML = `No pool trades ${esc(sym(sel.from))} for ${esc(sym(sel.to))} yet. <a href="#create" id="openThis">Open a pool</a>.`;
   else if (sel.to && !tokens.info(sel.to).verified) note.innerHTML = `<span class="warn">${esc(sym(sel.to))} isn't verified by Jupiter.</span> Check the mint <a href="${solscan("token", sel.to)}" target="_blank" rel="noopener">${tokens.short(sel.to)}</a> is the token you mean.`;
   else note.textContent = "";
   if ($("sellForLsol")) $("sellForLsol").onclick = (e) => { e.preventDefault(); sel.to = LSOL; renderSwap(); };
@@ -424,13 +496,16 @@ function renderPools() {
   const q = $("poolSearch").value.trim().toLowerCase();
   $("fAll").setAttribute("aria-pressed", !sel.mine); $("fMine").setAttribute("aria-pressed", sel.mine);
   const total = pools.reduce((s, p) => s + tvlOf(p), 0);
-  $("statPools").textContent = pools.length.toLocaleString("en-US");
+  $("poolsStatus").hidden = !readError;
+  if (readError) $("poolsStatus").innerHTML = (pools.length ? "Showing the last available pools. " : "Pool reader unavailable. ") + '<button type="button" id="retryPools">Try again</button>';
+  if ($("retryPools")) $("retryPools").onclick = loadPools;
+  $("statPools").textContent = !loadedOnce ? "–" : pools.length.toLocaleString("en-US");
   $("statTvl").textContent = total ? dollars(total) : "–";
   const rows = pools.filter((p) => (!sel.mine || lpHeld(p) > 0n) && (!q ||
     [sym(p.mintA), sym(p.mintB), tokens.info(p.mintA).name, tokens.info(p.mintB).name, p.mintA.toBase58(), p.mintB.toBase58(), p.address.toBase58()]
       .some((s) => (s || "").toLowerCase().includes(q))));
   if (!rows.length) {
-    $("poolList").innerHTML = `<div class="empty-state">${!loadedOnce ? "Loading pools…" : sel.mine ? (user ? "You have no liquidity in any pool yet." : "Connect a wallet to see your positions.") : pools.length ? "No pool matches your search." : "No pools yet. Open the first one."}</div>`;
+    $("poolList").innerHTML = `<div class="empty-state">${readError && !pools.length ? "Retrying the connection…" : !loadedOnce ? "Loading pools…" : sel.mine && !user ? '<button type="button" data-wallet>Connect wallet to view positions</button>' : q ? 'No matching pools. <button type="button" data-clear>Clear search</button>' : sel.mine ? 'No LP tokens found. <button type="button" data-all>Browse all pools</button>' : "No pools yet. Open the first one."}</div>`;
     return;
   }
   const head = `<div class="prow headrow"><span>Pool</span><span>Liquidity</span><span>Price</span><span>Reserves</span><span>Your share</span><span></span></div>`;
@@ -461,7 +536,7 @@ function renderPools() {
 function renderManage() {
   const p = poolAt(sel.manage);
   if (!p) return;
-  $("mgTitle").innerHTML = `<span class="pairicons" style="vertical-align:-6px;margin-right:8px">${icon(tokens.info(p.mintA))}${icon(tokens.info(p.mintB))}</span>${esc(sym(p.mintA))} / ${esc(sym(p.mintB))} · ${p.fee / 100}%`;
+  $("mgTitle").innerHTML = `<span class="pairicons">${icon(tokens.info(p.mintA))}${icon(tokens.info(p.mintB))}</span><span>${esc(sym(p.mintA))} / ${esc(sym(p.mintB))} · ${p.fee / 100}%</span>`;
   guardIcons($("mgTitle"));
   const h = lpHeld(p);
   const mine = h > 0n ? amm.withdrawQuote(p, h) : null;
@@ -479,8 +554,15 @@ function renderManage() {
     facts += fact("You deposit", `${fmt(q.payA, p.decA)} ${esc(sym(p.mintA))} + ${fmt(q.payB, p.decB)} ${esc(sym(p.mintB))}`);
     facts += p.shares > 0n ? fact("Your share after", `${((Number(q.shares + h) / Number(p.shares + q.shares)) * 100).toPrecision(3)}%`) : fact("First deposit", "sets the price", "warn");
     dep.disabled = !(user && q.shares > 0n && q.payA <= balA && q.payB <= balB);
-    dep.textContent = !user ? "Connect a wallet" : q.payA > balA ? `Insufficient ${sym(p.mintA)}` : q.payB > balB ? `Insufficient ${sym(p.mintB)}` : q.shares === 0n ? "Amount too small" : "Deposit";
-  } else { dep.disabled = !!user; dep.textContent = user ? "Enter an amount" : "Connect a wallet"; }
+    dep.textContent = !user ? "Connect wallet" : q.payA > balA ? `Insufficient ${sym(p.mintA)}` : q.payB > balB ? `Insufficient ${sym(p.mintB)}` : q.shares === 0n ? "Amount too small" : "Deposit";
+  } else { dep.disabled = !!user; dep.textContent = user ? "Enter an amount" : "Connect wallet"; }
+  if (a && b) {
+    const minimum = amm.atLeast(amm.depositQuote(p,a,b).shares,settings.slip);
+    facts += fact("Minimum LP tokens", plain(minimum,9));
+    if (!minimum && user) { dep.disabled = true; dep.textContent = "Deposit too small"; }
+  }
+  $("depAMax").hidden = $("depBMax").hidden = !user;
+  if (!user) dep.disabled = false;
   $("depFacts").innerHTML = facts;
   $("wdBal").textContent = user ? fmt(h, 9) : "–";
   const s = parseUnits($("wdAmt").value, 9), wd = $("wdGo");
@@ -488,16 +570,20 @@ function renderManage() {
     const q = amm.withdrawQuote(p, s);
     $("wdFacts").innerHTML = fact("You receive", `${fmt(q.outA, p.decA)} ${esc(sym(p.mintA))} + ${fmt(q.outB, p.decB)} ${esc(sym(p.mintB))}`)
       + fact("At least", `${fmt(amm.atLeast(q.outA, settings.slip), p.decA)} + ${fmt(amm.atLeast(q.outB, settings.slip), p.decB)}`);
-    wd.disabled = !(user && s <= h); wd.textContent = !user ? "Connect a wallet" : s > h ? "More than you hold" : "Withdraw";
-  } else { $("wdFacts").innerHTML = ""; wd.disabled = !!user; wd.textContent = user ? "Enter an amount" : "Connect a wallet"; }
+    wd.disabled = !(user && s <= h && (amm.atLeast(q.outA,settings.slip) || amm.atLeast(q.outB,settings.slip))); wd.textContent = !user ? "Connect wallet" : s > h ? "More than you hold" : "Withdraw";
+  } else { $("wdFacts").innerHTML = ""; wd.disabled = !!user; wd.textContent = user ? "Enter an amount" : "Connect wallet"; }
   if (!user) dep.disabled = wd.disabled = false;
 }
 
 // ------------------------------------------------------------------ rendering: create
 
 async function refreshOpenMints() {
+  const request = ++openRequest, a = open.a, b = open.b, reader = connection;
+  open.infoA = open.infoB = null;
+  renderOpen();
   const ms = [open.a, open.b].filter(Boolean);
   const infos = ms.length ? await connection.getMultipleAccountsInfo(ms.map((m) => new PublicKey(m))).catch(() => ms.map(() => null)) : [];
+  if (a !== open.a || b !== open.b || request !== openRequest || reader !== connection) return;
   open.infoA = open.a ? infos[0] : null;
   open.infoB = open.b ? infos[open.a ? 1 : 0] : null;
   await tokens.lookup(ms); await tokens.prices(ms);
@@ -506,6 +592,7 @@ async function refreshOpenMints() {
 
 function renderOpen() {
   const go = $("openGo");
+  $("openAMax").hidden = $("openBMax").hidden = !user;
   tokenButton($("openABtn"), open.a, "First token");
   tokenButton($("openBBtn"), open.b, "Second token");
   for (const b of $("openTiers").querySelectorAll("button")) b.setAttribute("aria-pressed", Number(b.dataset.fee) === open.fee);
@@ -565,25 +652,32 @@ function renderOpen() {
   const ready = open.a && open.b && ca?.ok && cb?.ok && x && y && amm.firstShares(x, y) > amm.LOCKED;
   const enough = x <= balA && y <= balB;
   go.disabled = !(user && ready && enough);
-  go.textContent = !user ? "Connect a wallet" : !open.a || !open.b ? "Select two tokens" : !(ca?.ok && cb?.ok) ? "Can't pool this token"
+  go.textContent = !user ? "Connect wallet" : !open.a || !open.b ? "Select two tokens" : !(ca?.ok && cb?.ok) ? "Can't pool this token"
     : !(x && y) ? "Enter both deposits" : !enough ? `Insufficient ${x > balA ? sym(open.a) : sym(open.b)}`
     : amm.firstShares(x, y) <= amm.LOCKED ? "First deposit too small" : open.opened ? "Make the first deposit" : "Open the pool";
+  if (user && ready && !amm.atLeast(amm.firstShares(x,y)-amm.LOCKED,settings.slip)) { go.textContent = "First deposit too small"; go.disabled = true; }
   if (!user) go.disabled = false;
 }
 
-function render() { renderSwap(); renderPools(); renderManage(); renderOpen(); renderLaunch(); renderStake(); renderFeed(); }
+function render() { if (activeTx) return; renderSwap(); renderPools(); renderManage(); renderOpen(); renderLaunch(); renderStake(); renderFeed(); }
 
 // ------------------------------------------------------------------ views (#swap, #pools, #create)
 
 function showView() {
   const views = ["swap", "token", "stake", "launch", "pools", "create"];
-  const tParam = new URLSearchParams(location.search).get("t");
+  const param = new URLSearchParams(location.search).get("t");
+  const tParam = param && param !== SOL && tokens.isAddress(param) ? param : null;
   let v = views.includes(location.hash.slice(1)) ? location.hash.slice(1) : /\/stake\/?$/.test(location.pathname) ? "stake" : tParam ? "token" : "swap";
   if (v === "token" && !tParam) v = "launch";
   for (const id of views) $("view-" + id).hidden = id !== v;
   placeSwapCard(v === "token");
   if (v === "token") openToken(tParam);
-  for (const a of document.querySelectorAll(".tabs a")) a.toggleAttribute("aria-current", a.dataset.view === v), a.dataset.view === v && a.setAttribute("aria-current", "page");
+  const current = ({ token:"launch", create:"pools" })[v] || v;
+  for (const a of document.querySelectorAll(".tabs a")) {
+    if (a.dataset.view === current) a.setAttribute("aria-current", "page");
+    else a.removeAttribute("aria-current");
+  }
+  document.title = ({swap:"Swap", token:"Token", stake:"Stake", launch:"Launchpad", pools:"Pools", create:"New pool"})[v] + " · Lean AMM";
   if (v === "create" && !open.infoA) refreshOpenMints().then(renderOpen);
   scrollTo({ top: 0 });
 }
@@ -596,39 +690,58 @@ function toast(title, text = "", kind = "", link = null, keep = false) {
   t.className = `toast ${kind}`;
   t.innerHTML = `<b></b><span></span>`;
   t.querySelector("b").innerHTML = (kind === "busy" ? `<span class="spin"></span>` : "") + esc(title);
-  t.querySelector("span").textContent = text;
+  t.querySelector(":scope > span").textContent = text;
   if (link) { const a = document.createElement("a"); a.href = link; a.target = "_blank"; a.rel = "noopener"; a.textContent = "View on Solscan ↗"; t.append(a); }
-  $("toasts").append(t);
+  const holder = $("toasts");
+  const dialog = document.querySelector("dialog[open]");
+  if (holder.parentElement !== (dialog || document.body)) (dialog || document.body).append(holder);
+  holder.append(t);
   if (!keep) setTimeout(() => t.remove(), kind === "bad" ? 12000 : 8000);
   return t;
 }
 
 async function run(button, label, build, after) {
   if (!user) { askWallet(); return false; }
-  const was = button.textContent;
-  button.disabled = true; button.textContent = "Confirm in your wallet…";
-  const busy = toast(label, "Waiting for your wallet to sign", "busy", null, true);
-  let ok = false;
+  if (activeTx) return false;
+  activeTx = true;
+  const payer = user, reader = connection, was = button.textContent;
+  const check = () => {
+    if (payer !== user || reader !== connection || account?.address !== payer.toBase58()) throw Error("Reconnect and review the transaction again.");
+  };
+  const containers = [$("main"),$("nav"), ...document.querySelectorAll("dialog[open] .menu")];
+  for (const c of containers) c.inert = true;
+  button.disabled = true; button.textContent = "Checking…";
+  const busy = toast(label, "Preparing the transaction", "busy", null, true);
+  let ok = false, sent = null;
   try {
     const built = await build();
-    const sending = amm.send(connection, user, built, async (tx) => {
-      const sig = await walletSign(tx);
+    check();
+    const sig = await amm.send(reader, payer, built, async (tx) => {
+      check();
+      button.textContent = "Check your wallet…";
+      busy.querySelector(":scope > span").textContent = "Waiting for your wallet to sign";
+      sent = await walletSign(tx, check);
       button.textContent = "Confirming…";
-      busy.querySelector("span").textContent = "Sent. Waiting for the network to confirm";
-      return sig;
+      busy.querySelector(":scope > span").textContent = "Waiting for network confirmation";
+      return sent;
     });
-    const sig = await sending;
-    busy.remove();
-    toast(`${label}: done`, "", "ok", solscan("tx", sig));
     ok = true;
-    if (after) await after(built);
+    toast(label + " confirmed", "", "ok", solscan("tx",sig));
+    if (after && payer === user) await after(built);
   } catch (e) {
-    busy.remove();
-    const m = String(e?.message || e);
-    toast(`${label} didn't go through`, /reject|denied|cancel/i.test(m) ? "You cancelled it in your wallet." : amm.explain(e), "bad");
+    const message = String(e?.message || e);
+    if (ok) toast("Refresh the page", "The transaction confirmed, but the display could not update.", "bad");
+    else if (sent && !/transaction failed:/.test(message)) toast("Check this transaction", "Confirmation is unclear. Check on Solscan before retrying.", "bad", solscan("tx",sent));
+    else toast(label + " stopped", /reject|denied|cancel/i.test(message) ? "Wallet approval was cancelled." :
+      /https?:|api[-_]?key|rpc error|^failed to fetch/i.test(message) ? "Unable to verify network data. Refresh and check the transaction before trying again." : amm.explain(e), "bad", sent && solscan("tx",sent));
   } finally {
-    button.textContent = was;
+    busy.remove();
     held = null;
+    activeTx = false;
+    for (const c of containers) c.inert = false;
+    button.textContent = was;
+    button.disabled = false;
+    render();
     await loadPools();
   }
   return ok;
@@ -639,16 +752,17 @@ async function run(button, label, build, after) {
 setUpPicker();
 const choose = (title, not) => pickToken({ title, wallet: user ? heldTokens : null, not });
 
-$("swapInBtn").onclick = async () => { const m = await choose("You pay", ""); if (!m) return; if (m === sel.to) sel.to = sel.from; sel.from = m; await tokens.prices([m]); renderSwap(); };
-$("swapOutBtn").onclick = async () => { const m = await choose("You receive", ""); if (!m) return; if (m === sel.from) sel.from = sel.to || SOL; sel.to = m; await tokens.prices([m]); renderSwap(); };
+$("swapInBtn").onclick = async () => { const m = await choose("You pay", ""); if (!m) return; if (m === sel.to) sel.to = sel.from; sel.from = m; $("swapIn").value = ""; renderSwap(); await tokens.prices([m]); renderSwap(); };
+$("swapOutBtn").onclick = async () => { const m = await choose("You receive", ""); if (!m) return; if (m === sel.from) { if (!sel.to) return; sel.from = sel.to; $("swapIn").value = ""; } sel.to = m; renderSwap(); await tokens.prices([m]); renderSwap(); };
 $("swapFlip").onclick = () => {
   if (!sel.to) return;
-  const out = $("swapOut").value;
+  const current = quote();
+  const out = current.out ? plain(current.out, current.decOut) : "";
   [sel.from, sel.to] = [sel.to, sel.from];
   $("swapIn").value = out ? out.replace(/,/g, "") : "";
   renderSwap();
 };
-$("swapIn").oninput = (e) => { e.target.value = e.target.value.replace(/[^0-9.,]/g, ""); renderSwap(); };
+$("swapIn").oninput = renderSwap;
 const setFraction = (num_, den) => {
   if (!user) { askWallet(); return; }
   const q = quote();
@@ -663,18 +777,21 @@ let reviewed = null;
 $("swapGo").onclick = () => {
   if (!user) { askWallet(); return; }
   const q = quote();
-  if (!q.best || !q.amount || !q.out) return;
-  reviewed = { q, from: sel.from, to: sel.to };
-  $("rvIn").textContent = fmt(q.amount, q.decIn);
-  $("rvOut").textContent = fmt(q.out, q.decOut);
+  if (!q.best || !q.amount || !q.out || !q.min || q.amount > q.bal || activeTx) return;
+  reviewed = { q, from: sel.from, to: sel.to, stake:stakePool, payer:user, reader:connection, priority:settings.prio };
+  $("rvIn").textContent = plain(q.amount, q.decIn);
+  $("rvOut").textContent = plain(q.out, q.decOut);
   $("rvInTok").innerHTML = icon(tokens.info(sel.from)) + esc(sym(sel.from));
   $("rvOutTok").innerHTML = icon(tokens.info(sel.to)) + esc(sym(sel.to));
   guardIcons($("reviewDialog"));
   const rate = `1 ${esc(sym(sel.from))} = ${num(ratio(q.out, q.decOut, q.amount, q.decIn))} ${esc(sym(sel.to))}`;
-  $("rvFacts").innerHTML = fact("Rate", rate) + fact("Minimum received", `${fmt(q.min, q.decOut)} ${esc(sym(sel.to))}`)
-    + fact("Price impact", `${(q.impact * 100).toFixed(2)}%`, impactClass(q.impact))
-    + (q.best.p ? fact("Pool fee", `${q.best.p.fee / 100}%`) : "") + (q.best.kind === "unstake" || q.best.kind === "sell" ? fact("lSOL withdrawal fee", "0.1%") : "") + fact("Platform fee", "0", "good")
-    + (usdOf(q.out, q.decOut, sel.to) ? fact("Value", "≈ " + dollars(usdOf(q.out, q.decOut, sel.to))) : "");
+  const address = (label, mint) => fact(label, `<a class="address" target="_blank" rel="noopener" href="${solscan("token", mint)}">${esc(mint)}</a>`);
+  const midMint = q.best.via || (["buy","sell"].includes(q.best.kind) ? LSOL : "");
+  const wrapped = ["amm","hop"].includes(q.best.kind) && [sel.from,sel.to,midMint].includes(SOL);
+  $("rvFacts").innerHTML = fact("Rate", rate) + $("swapFacts").innerHTML +
+    address("Pay mint",sel.from) + (midMint ? address("Via mint",midMint) : "") + address("Receive mint",sel.to) +
+    (wrapped ? fact("Wrapped SOL", "Closes your associated WSOL account and returns its full balance as SOL.") : "") +
+    fact("Network", "Solana mainnet · real funds") + fact("Wallet",esc(tokens.short(user)));
   $("rvGo").classList.toggle("danger", q.impact > 0.15);
   $("rvGo").textContent = q.impact > 0.15 ? "Confirm anyway" : "Confirm swap";
   $("reviewDialog").showModal();
@@ -684,29 +801,46 @@ $("rvGo").onclick = () => {
   const r = reviewed; reviewed = null;
   if (!r) return;
   const q = r.q, b = q.best;
-  // through a pool: when the reviewed route would now pay less than its minimum, the price has moved
-  if (b.p) {
-    const p = poolAt(b.p.address.toBase58());
-    const now = !p ? 0n : b.kind === "amm" ? amm.poolSwapOut(p, b.aToB, q.amount)
-      : b.kind === "buy" ? sp.buyQuote(stakePool, p, q.amount).out : sp.sellQuote(stakePool, p, q.amount).lsol;
-    if (now < (b.kind === "sell" ? b.minL : q.min)) { toast("The price moved", "The swap you reviewed would now pay less than its minimum. Review it again.", "bad"); renderSwap(); return; }
+  if (user !== r.payer || r.reader !== connection || r.priority !== settings.prio || r.from !== sel.from || r.to !== sel.to) {
+    toast("Review again", "The wallet, network settings or token pair changed.", "bad"); return;
   }
   const verb = b.kind === "stake" ? "Stake" : b.kind === "unstake" ? "Unstake" : "Swap";
-  run($("swapGo"), `${verb} ${sym(r.from)} → ${sym(r.to)}`, () => buildSwap(q), () => { $("swapIn").value = ""; });
+  run($("swapGo"), `${verb} ${sym(r.from)} → ${sym(r.to)}`, () => buildSwap(q, r.stake), () => { $("swapIn").value = ""; });
 };
 
 // slippage
-function renderSlip() {
-  for (const b of $("slipPresets").querySelectorAll("button")) b.setAttribute("aria-pressed", Number(b.dataset.v) === settings.slip);
-  const custom = ![10, 50, 100].includes(settings.slip);
-  $("slipCustom").value = custom ? settings.slip / 100 : "";
-  $("slipWarn").textContent = settings.slip > 300 ? "High tolerance: a swap can land at a much worse price." : settings.slip < 10 ? "Very low tolerance: swaps may fail." : "";
-  $("slipWarn").className = "sub " + (settings.slip > 300 ? "warn" : "");
+let draftSlip;
+function reflectSlip() {
+  for (const b of $("slipPresets").querySelectorAll("button")) b.setAttribute("aria-pressed", Number(b.dataset.v) === draftSlip);
+  $("slipApply").disabled = !draftSlip;
+  $("slipWarn").textContent = !draftSlip ? "Enter 0.01% to 50% using at most two decimal places."
+    : draftSlip > 300 ? "High tolerance. A swap can execute at a much worse price."
+    : draftSlip < 10 ? "Very low tolerance. Your swap may fail." : "";
+  $("slipWarn").className = "sub " + (!draftSlip || draftSlip > 300 ? "warn" : "");
 }
-const setSlip = (v) => { settings.slip = Math.max(1, Math.min(5000, v)); store.set("amm.slip", settings.slip); renderSlip(); render(); };
-$("slipBtn").onclick = () => { renderSlip(); $("slipDialog").showModal(); };
-$("slipPresets").onclick = (e) => { const b = e.target.closest("button"); if (b) setSlip(Number(b.dataset.v)); };
-$("slipCustom").oninput = (e) => { const v = Math.round(Number(e.target.value) * 100); if (v > 0) { settings.slip = Math.max(1, Math.min(5000, v)); store.set("amm.slip", settings.slip); render(); for (const b of $("slipPresets").querySelectorAll("button")) b.setAttribute("aria-pressed", "false"); } };
+$("slipBtn").onclick = () => {
+  draftSlip = settings.slip;
+  $("slipCustom").value = [10,50,100].includes(draftSlip) ? "" : draftSlip / 100;
+  reflectSlip();
+  $("slipDialog").showModal();
+};
+$("slipPresets").onclick = e => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  draftSlip = Number(b.dataset.v); $("slipCustom").value = ""; reflectSlip();
+};
+$("slipCustom").oninput = e => {
+  const bps = parseUnits(e.target.value, 2);
+  draftSlip = bps && bps <= 5000n ? Number(bps) : null;
+  reflectSlip();
+};
+$("slipApply").onclick = () => {
+  if (!draftSlip) return;
+  settings.slip = draftSlip;
+  store.set("amm.slip", draftSlip);
+  $("slipDialog").close(); render();
+};
+$("slipCustom").onkeydown = e => { if (e.key === "Enter") $("slipApply").click(); };
 
 // ------------------------------------------------------------------ pool actions
 
@@ -725,10 +859,13 @@ $("fAll").onclick = () => { sel.mine = false; renderPools(); };
 $("fMine").onclick = () => { sel.mine = true; renderPools(); };
 $("poolList").onclick = (e) => {
   const b = e.target.closest("button"); if (!b) return;
+  if (b.hasAttribute("data-wallet")) return askWallet();
+  if (b.hasAttribute("data-clear")) { $("poolSearch").value = ""; renderPools(); return; }
+  if (b.hasAttribute("data-all")) { sel.mine = false; renderPools(); return; }
   if (b.dataset.swap) {
     const p = poolAt(b.dataset.swap); if (!p) return;
     if (amm.isCurve(p)) { goToken(key(p.mintA)); return; }
-    sel.from = key(p.mintA); sel.to = key(p.mintB);
+    sel.from = key(p.mintA); sel.to = key(p.mintB); $("swapIn").value = "";
     location.hash = "#swap"; renderSwap();
   }
   if (b.dataset.manage) openManage(b.dataset.manage);
@@ -750,19 +887,25 @@ $("tabWd").onclick = () => { sel.tab = "wd"; renderManage(); };
 $("depGo").onclick = () => {
   const p = poolAt(sel.manage); if (!p) return;
   if (!user) { askWallet(); return; }
-  run($("depGo"), `Deposit to ${sym(p.mintA)} / ${sym(p.mintB)}`, () => {
+  run($("depGo"), `Deposit to ${sym(p.mintA)} / ${sym(p.mintB)}`, async () => {
     const a = parseUnits($("depA").value, p.decA), b = parseUnits($("depB").value, p.decB);
     const q = amm.depositQuote(p, a, b);
-    return amm.depositTx(program, p, user, a, b, amm.atLeast(q.shares, settings.slip), settings.prio);
+    const floor = amm.atLeast(q.shares, settings.slip);
+    const fresh = await freshPool(connection, program, p);
+    if (!floor || amm.depositQuote(fresh,a,b).shares < floor || (p.shares === 0n && fresh.shares !== 0n)) throw Error("Pool changed. Review the deposit again.");
+    return amm.depositTx(program, p, user, a, b, floor, settings.prio);
   }, () => { $("depA").value = $("depB").value = ""; });
 };
 $("wdGo").onclick = () => {
   const p = poolAt(sel.manage); if (!p) return;
   if (!user) { askWallet(); return; }
-  run($("wdGo"), `Withdraw from ${sym(p.mintA)} / ${sym(p.mintB)}`, () => {
+  run($("wdGo"), `Withdraw from ${sym(p.mintA)} / ${sym(p.mintB)}`, async () => {
     const s = parseUnits($("wdAmt").value, 9);
     const q = amm.withdrawQuote(p, s);
-    return amm.withdrawTx(program, p, user, s, amm.atLeast(q.outA, settings.slip), amm.atLeast(q.outB, settings.slip), settings.prio);
+    const minA = amm.atLeast(q.outA, settings.slip), minB = amm.atLeast(q.outB, settings.slip);
+    const fresh = amm.withdrawQuote(await freshPool(connection,program,p), s);
+    if ((!minA && !minB) || fresh.outA < minA || fresh.outB < minB) throw Error("Pool changed. Review the withdrawal again.");
+    return amm.withdrawTx(program, p, user, s, minA, minB, settings.prio);
   }, () => { $("wdAmt").value = ""; });
 };
 
@@ -783,6 +926,8 @@ $("openGo").onclick = async () => {
   if (!user) { askWallet(); return; }
   const ca = tokens.poolable(open.infoA), cb = tokens.poolable(open.infoB);
   const x = parseUnits($("openAmtA").value, ca.decimals), y = parseUnits($("openAmtB").value, cb.decimals);
+  const payer = user, a = open.a, b = open.b;
+  if (!ca.ok || !cb.ok || !x || !y || !amm.atLeast(amm.firstShares(x, y) - amm.LOCKED, settings.slip)) return;
   if (!open.opened) {
     const ok = await run($("openGo"), "Open the pool", async () => {
       const built = await amm.openPoolTx(connection, program, user, new PublicKey(open.a), new PublicKey(open.b), open.fee, settings.prio);
@@ -791,8 +936,14 @@ $("openGo").onclick = async () => {
     if (!ok) return;
     toast("Pool opened", "Now the first deposit, which sets its price.", "ok");
   }
-  // at least the shares a first deposit gets: if someone else deposited first, at another price, this is refused
-  const done = await run($("openGo"), "First deposit", () => amm.depositTx(program, open.opened, user, x, y, amm.atLeast(amm.firstShares(x, y) - amm.LOCKED, settings.slip), settings.prio));
+  if (!open.opened || user !== payer || a !== open.a || b !== open.b ||
+      x !== parseUnits($("openAmtA").value,ca.decimals) || y !== parseUnits($("openAmtB").value,cb.decimals)) return;
+  const target = open.opened;
+  const done = await run($("openGo"), "First deposit", async () => {
+    const fresh = await freshPool(connection,program,target);
+    if (fresh.shares !== 0n) throw Error("This pool has already been funded. Open Pools and review its current price.");
+    return amm.depositTx(program,target,payer,x,y,amm.atLeast(amm.firstShares(x,y) - amm.LOCKED,settings.slip),settings.prio);
+  });
   if (done) { open.opened = null; $("openAmtA").value = $("openAmtB").value = ""; renderOpen(); location.hash = "#pools"; }
 };
 
@@ -813,7 +964,7 @@ function unstakeWays(tokens) {
   const h = epochHoursLeft(), ways = [];
   const full = sp.stakeWithdrawQuote(stakePool, tokens);
   ways.push({ kind: "delayed", out: full, ok: full >= sp.MIN_DELEGATION,
-    title: "Unstake at full value", sub: full >= sp.MIN_DELEGATION ? `0.1% fee · ready to claim ${inHours(h)}` : "at least 1.002 lSOL (the network's minimum stake)" });
+    title: "Unstake after cooldown", sub: full >= sp.MIN_DELEGATION ? `0.1% fee · ready to claim ${inHours(h)}` : "at least 1.002 lSOL (the network's minimum stake)" });
   const instant = sp.withdrawQuote(stakePool, tokens);
   ways.push({ kind: "reserve", out: instant, ok: instant > 0n && instant <= reserveFree,
     title: "Unstake instantly", sub: instant <= reserveFree ? "0.1% fee · from the reserve, now" : `the reserve has ${reserveSol()} SOL now · refills ${inHours(h)}` });
@@ -821,8 +972,8 @@ function unstakeWays(tokens) {
   if (p) {
     const aToB = key(p.mintA) === LSOL, o = amm.poolSwapOut(p, aToB, tokens);
     const disc = worth ? 1 - Number(o) / Number(worth) : 0;
-    ways.push({ kind: "pool", out: o, p, aToB, ok: o > 0n, disc,
-      title: "Sell now on the market", sub: disc > 0.005 ? `<span class="${disc > 0.03 ? "bad" : "warn"}">${(disc * 100).toFixed(1)}% below lSOL's value</span> · SOL / lSOL pool` : "SOL / lSOL pool, 0% fee" });
+    ways.push({ kind: "pool", out: o, p, aToB, ok: amm.atLeast(o, settings.slip) > 0n, disc,
+      title: "Sell now on the market", sub: disc > 0.005 ? `<span class="${disc > 0.03 ? "bad" : "warn"}">${(disc * 100).toFixed(1)}% below lSOL's value</span> · SOL / lSOL pool` : `SOL / lSOL pool, ${p.fee / 100}% fee` });
   }
   return ways;
 }
@@ -842,7 +993,7 @@ function renderStake() {
   $("stRate").textContent = rate ? `${rate.toFixed(6)} SOL` : "–";
   $("stTotal").textContent = stakePool ? `${num(Number(stakePool.totalLamports) / 1e9)} SOL` : "–";
   const h = epochHoursLeft();
-  $("stBacking").textContent = stakePool ? `${num(Number(stakePool.totalLamports) / 1e9)} SOL stands behind ${num(Number(stakePool.supply) / 1e9)} lSOL, so 1 lSOL = ${rate.toFixed(4)} SOL. Three ways back to SOL:` : "";
+  $("stBacking").textContent = stakePool ? `${num(Number(stakePool.totalLamports) / 1e9)} SOL stands behind ${num(Number(stakePool.supply) / 1e9)} lSOL, so 1 lSOL = ${rate.toFixed(4)} SOL.` : "";
   $("stEpochLeft").textContent = h == null ? "about 2 days at most" : `this epoch ends ${inHours(h)}`;
   $("stReserveNow").textContent = stakePool ? `${reserveSol()} SOL now` : "–";
   const p = lsolPool();
@@ -875,19 +1026,20 @@ function renderStake() {
   $("stWays").hidden = inn || !ways.length;
   $("stWays").innerHTML = ways.map((w) => `<button type="button" data-way="${w.kind}" aria-pressed="${way === w}" ${w.ok ? "" : "disabled"}>
       <span><b>${w.title}</b><small>${w.sub}</small></span><span class="amt2">${w.out ? fmt(w.out, 9, 4) : "–"} SOL</span></button>`).join("");
-  $("stOut").value = out ? fmt(out, 9, 6) : "";
+  $("stOut").value = out ? plain(out, 9) : "";
+  $("stOut").dataset.size = $("stOut").value.length > 10 ? "long" : "";
   const usd = (u, lsol) => (solUsd && u ? "≈ " + dollars((Number(u) / 1e9) * solUsd * (lsol ? rate || 1 : 1)) : " ");
   $("stInUsd").textContent = usd(amount, !inn); $("stOutUsd").textContent = usd(out, inn);
   let q = "";
   if (amount && out) {
-    if (inn) q = fact("Rate", `1 SOL = ${(1 / (rate || 1)).toFixed(6)} lSOL`) + fact("Route", "Staked with the Lean validator, no slippage");
+    if (inn) q = fact("Rate", `1 SOL = ${(1 / (rate || 1)).toFixed(6)} lSOL`) + fact("Route", "Stake pool rate at execution");
     else if (way.kind === "pool") q = fact("Minimum received", `${fmt(amm.atLeast(out, settings.slip), 9)} SOL`);
     else if (way.kind === "delayed") q = fact("You get now", "a stake account of yours, already deactivating") + fact("Claimable", `${inHours(h)}, here or in your wallet`);
   }
   $("stQuote").innerHTML = q;
   const go = $("stGo"); let label, ok = true;
   go.classList.remove("danger");
-  if (!user) label = "Connect a wallet";
+  if (!user) label = "Connect wallet";
   else if (!stakePool) { label = "Loading lSOL…"; ok = false; }
   else if (!amount) { label = "Enter an amount"; ok = false; }
   else if (amount > bal) { label = `Insufficient ${inn ? "SOL" : "lSOL"}`; ok = false; }
@@ -897,7 +1049,10 @@ function renderStake() {
   else if (way.kind === "reserve") label = "Unstake instantly";
   else { label = way.disc > 0.03 ? `Sell ${(way.disc * 100).toFixed(1)}% below value` : "Sell for SOL"; go.classList.toggle("danger", way.disc > 0.03); }
   go.textContent = label; go.disabled = !ok;
-  $("stNote").innerHTML = !inn && way?.kind === "pool" && way.disc > 0.01 ? `Selling on the market now pays ${(way.disc * 100).toFixed(1)}% less than your lSOL is worth. Unstaking at full value pays ${fmt(ways[0].out, 9, 4)} SOL ${inHours(h)}.` : "";
+  $("stHalf").parentElement.hidden = !user;
+  $("stNote").innerHTML = stakeError ? "The stake pool is unavailable. Retrying shortly."
+    : $("stIn").value.trim() && parseUnits($("stIn").value,9) == null ? "Enter a decimal amount with up to 9 decimal places."
+    : !inn && way?.kind === "pool" && way.disc > 0.01 ? `Selling on the market now pays ${(way.disc * 100).toFixed(1)}% less than your lSOL is worth. Delayed unstaking currently quotes ${fmt(ways[0].out, 9, 4)} SOL ${inHours(h)}.` : "";
   const held = user ? spendableOf(LSOL, amm.TOKEN) : 0n;
   $("stMine").innerHTML = user ? fact("Your lSOL", `${fmt(held, 9)} lSOL`) + fact("Worth", `${fmt(stakePool ? sp.withdrawQuote({ ...stakePool, solWithdrawalFee: { numerator: 0n, denominator: 0n } }, held) : held, 9)} SOL`) : fact("Your lSOL", "connect a wallet to see it");
   renderUnstakes();
@@ -918,7 +1073,7 @@ $("stWays").onclick = (e) => { const b = e.target.closest("[data-way]"); if (!b 
 
 $("stTabIn").onclick = () => { stake.dir = "in"; $("stIn").value = ""; renderStake(); };
 $("stTabOut").onclick = () => { stake.dir = "out"; $("stIn").value = ""; renderStake(); };
-$("stIn").oninput = (e) => { e.target.value = e.target.value.replace(/[^0-9.,]/g, ""); renderStake(); };
+$("stIn").oninput = renderStake;
 const stakeFraction = (n, d) => { if (!user) { askWallet(); return; } const bal = stake.dir === "in" ? spendableOf(SOL, amm.TOKEN) : spendableOf(LSOL, amm.TOKEN); $("stIn").value = plain((bal * n) / d, 9); renderStake(); };
 $("stHalf").onclick = () => stakeFraction(1n, 2n);
 $("stMax").onclick = () => stakeFraction(1n, 1n);
@@ -932,7 +1087,7 @@ $("stGo").onclick = () => {
   const label = w.kind === "delayed" ? `Unstake ${fmt(amount, 9)} lSOL` : w.kind === "reserve" ? `Unstake ${fmt(amount, 9)} lSOL instantly` : `Sell ${fmt(amount, 9)} lSOL`;
   run($("stGo"), label, async () => w.kind === "delayed" ? sp.delayedUnstakeTx(stakePool, user, new PublicKey(VOTE), amount, stakeRent || await connection.getMinimumBalanceForRentExemption(sp.STAKE_ACCOUNT_SIZE), settings.prio)
     : w.kind === "reserve" ? sp.unstakeTx(stakePool, user, amount, settings.prio)
-    : amm.swapTx(program, w.p, user, w.aToB, amount, amm.atLeast(w.out, settings.slip), settings.prio),
+    : buildSwap({amount,min:amm.atLeast(w.out,settings.slip),best:{kind:"amm",p:w.p,aToB:w.aToB}}, null),
   () => { $("stIn").value = ""; if (w.kind === "delayed") toast("Unstaking", `Your SOL is claimable ${inHours(epochHoursLeft())}, under “Your unstakes” on this page, or from your wallet's staking view.`, "ok"); });
 };
 
@@ -958,7 +1113,7 @@ function renderFeed() {
   const byTop = [...curves].sort((a, b) => (b.mcap || 0) - (a.mcap || 0));
   $("lfNew").setAttribute("aria-pressed", feed.sort === "new"); $("lfTop").setAttribute("aria-pressed", feed.sort === "top");
   const list = feed.sort === "new" ? byNew : byTop;
-  $("launchFeed").innerHTML = list.length ? list.map(launchCard).join("") : `<div class="empty-state">${loadedOnce ? "No launches yet: be the first, below." : "Loading launches…"}</div>`;
+  $("launchFeed").innerHTML = list.length ? list.map(launchCard).join("") : `<div class="empty-state">${readError ? "Launch data unavailable. Retrying…" : loadedOnce ? "No launches yet." : "Loading launches…"}</div>`;
   $("swapStrip").hidden = !byTop.length;
   $("stripFeed").innerHTML = byTop.slice(0, 4).map(launchCard).join("");
   for (const root of [$("launchFeed"), $("stripFeed")]) for (const img of root.querySelectorAll(".top img")) img.onerror = () => { img.outerHTML = `<span class="ph">?</span>`; };
@@ -972,17 +1127,17 @@ $("lfTop").onclick = () => { feed.sort = "top"; renderFeed(); };
 // a shared link to a token: ?t=<mint> opens the swap from SOL to it
 {
   const t = new URLSearchParams(location.search).get("t");
-  if (t && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(t)) { sel.from = SOL; sel.to = t; loadedOnce = true; }
+  if (t && tokens.isAddress(t) && t !== SOL) { sel.from = SOL; sel.to = t; }
 }
 
 
 // ------------------------------------------------------------------ token pages (?t=<mint>#token)
 
-const tk = { mint: null, kind: "mcap", interval: 300, chart: null, series: null, meta: new Map(), candles: [], timer: null };
+const tk = { epochId:0, mint: null, kind: "mcap", interval: 300, chart: null, series: null, meta: new Map(), candles: [] };
 const swapHome = { parent: null, next: null };
 /** The swap card lives under the swap tab; on a token page it moves beside the chart. */
 function placeSwapCard(onToken) {
-  const card = document.querySelector(".card.swap");
+  const card = $("swapCard");
   if (!swapHome.parent) { swapHome.parent = card.parentNode; swapHome.next = card.nextSibling; }
   if (onToken && card.parentNode !== $("tokenSwapSlot")) $("tokenSwapSlot").append(card);
   if (!onToken && card.parentNode !== swapHome.parent) swapHome.parent.insertBefore(card, swapHome.next);
@@ -1031,15 +1186,14 @@ $("tkSell").onclick = () => setTradeSide(false);
 
 async function openToken(mint) {
   if (!mint) return;
-  const first = tk.mint !== mint;
+  const first = tk.mint !== mint || !([sel.from,sel.to].includes(mint) && [sel.from,sel.to].includes(SOL));
   tk.mint = mint;
   if (first) { setTradeSide(true); tk.candles = []; if (tk.series) tk.series.setData([]); $("tkTradeRows").innerHTML = `<tr><td colspan="6" style="color:var(--ink-3)">Loading…</td></tr>`; scrollTo({ top: 0 }); }
   await tokens.lookup([mint]).catch(() => {});
   renderTokenHead();
   tokenMeta(mint).then(() => renderTokenHead());
   await refreshToken();
-  clearInterval(tk.timer);
-  tk.timer = setInterval(() => { if (!$("view-token").hidden && document.visibilityState === "visible") refreshToken(); }, 15000);
+
 }
 
 function renderTokenHead() {
@@ -1052,13 +1206,13 @@ function renderTokenHead() {
   $("tkHead").innerHTML = `${img ? `<img alt="" src="${esc(img)}" referrerpolicy="no-referrer">` : `<span class="ph">${esc(sym_.slice(0, 1))}</span>`}
     <div style="min-width:0"><h1>${esc(name || sym_)} ${p && amm.isCurve(p) ? `<span class="badge-l${progress >= 1 ? " done" : ""}">${progress >= 1 ? "bonded" : "launch"}</span>` : ""}</h1>
       <div class="sub2"><b style="color:var(--on)">${esc(sym_)}</b>${links}<a href="${solscan("token", mint)}" target="_blank" rel="noopener">Solscan ↗</a>
-      <button type="button" class="copyaddr" id="tkCopy" title="Copy the mint address">${tokens.short(mint)} ⧉</button></div></div>`;
+      <button type="button" class="copyaddr" id="tkCopy" title="Copy the mint address">${tokens.short(mint)} · Copy</button></div></div>`;
   const im = $("tkHead").querySelector("img"); if (im) im.onerror = () => { im.outerHTML = `<span class="ph">${esc(sym_.slice(0, 1))}</span>`; };
   $("tkCopy").onclick = async () => { try { await navigator.clipboard.writeText(mint); $("tkCopy").textContent = "Copied"; } catch { $("tkCopy").textContent = mint; } };
   const desc = m.description;
   $("tkAbout").hidden = !desc;
   if (desc) $("tkAbout").innerHTML = `<h3>About</h3><p style="margin:0;color:var(--ink-2);white-space:pre-wrap;overflow-wrap:anywhere">${esc(desc)}</p>`;
-  document.title = `${sym_} · Lean AMM`;
+  if (!$("view-token").hidden) document.title = `${sym_} · Lean AMM`;
 }
 
 /** USD per whole token, from a price in B (lSOL) per A's smallest unit. */
@@ -1067,7 +1221,14 @@ const usdFmt = (x) => (x == null ? "–" : x >= 1 ? "$" + x.toLocaleString("en-U
 
 async function refreshToken() {
   const mint = tk.mint, p = tokenPool(mint);
-  if (!p) { $("chart").innerHTML = `<div class="chart-empty">No pool trades this token here yet.</div>`; return; }
+  const epochId = ++tk.epochId;
+  if (!p) {
+    tk.chart?.remove(); tk.chart = tk.series = null;
+    $("chart").innerHTML = '<div class="chart-empty">' + (!loadedOnce ? "Looking for this market…" : "No pool trades this token here yet.") + '</div>';
+    for (const id of ["tkPrice","tkChange","tkMcap","tkPx","tkLiq","tkTrades"]) $(id).textContent = "–";
+    $("tkBond").hidden = true;
+    return;
+  }
   const aIsToken = key(p.mintA) === mint;
   const c = curveState(p);
   const supplyWhole = c ? c.supply / 10 ** p.decA : null;
@@ -1075,6 +1236,7 @@ async function refreshToken() {
     fetch(`${API}/chart?pool=${p.address.toBase58()}&interval=${tk.interval}`).then((r) => r.json()).catch(() => null),
     fetch(`${API}/trades?pool=${p.address.toBase58()}&limit=40`).then((r) => r.json()).catch(() => null),
   ]);
+  if (epochId !== tk.epochId || tk.mint !== mint || $("view-token").hidden) return;
   // price now, from the pool as it stands
   const eb = Number(p.resB + (p.virtB ?? 0n)), ea = Number(p.resA + (p.virtA ?? 0n));
   const nowRaw = aIsToken ? eb / ea : ea / eb;
@@ -1095,10 +1257,10 @@ async function refreshToken() {
     $("tkBond").hidden = false;
     $("tkBond").innerHTML = `<div class="row3" style="display:flex;justify-content:space-between"><h3 style="margin:0">${prog >= 1 ? "Bonded" : "Bonding curve"}</h3><b>${(Math.min(1, prog) * 100).toFixed(1)}%</b></div>
       <div class="bar"><span class="${prog >= 1 ? "done" : ""}" style="width:${Math.min(100, prog * 100).toFixed(1)}%"></span></div>
-      <div style="font-size:13px;color:var(--ink-3)">${prog >= 1 ? "Past $35,000: the curve carries on, its liquidity locked for good." : `${num(Number(p.resB) / 1e9)} of ${num(need)} lSOL in · bonded at a $35,000 market cap, with 62% of the supply sold. Liquidity is locked for good.`}</div>`;
+      <div style="font-size:13px;color:var(--ink-3)">${prog >= 1 ? "Past $35,000 at the initial lSOL price. The curve continues." : `${num(Number(p.resB) / 1e9)} of ${num(need)} lSOL in · the bonding point is about 62% of supply sold, or $35,000 at the initial lSOL price.`}</div>`;
   } else $("tkBond").hidden = true;
   // chart
-  if (chart && chart.candles) {
+  if (Array.isArray(chart?.candles)) {
     const scale = (raw) => { const u = toUsd(p, aIsToken ? raw : 1 / raw); return u == null ? null : tk.kind === "mcap" && supplyWhole ? u * supplyWhole : u; };
     let data = chart.candles.map((k) => ({ time: k.time, open: scale(k.open), high: scale(Math.max(k.high, k.low)), low: scale(Math.min(k.high, k.low)), close: scale(k.close) }));
     if (!aIsToken) data = data.map((d) => ({ ...d, high: Math.max(d.high, d.low), low: Math.min(d.high, d.low) }));
@@ -1112,19 +1274,23 @@ async function refreshToken() {
     const ch = firstPx && lastPx ? lastPx / firstPx - 1 : null;
     $("tkPrice").textContent = tk.kind === "mcap" ? (mcap ? dollars(mcap) : "–") : usdFmt(pxUsd ?? nowUsd);
     $("tkChange").innerHTML = ch == null ? "&nbsp;" : `<span class="${ch >= 0 ? "good" : "bad"}">${ch >= 0 ? "+" : ""}${(ch * 100).toFixed(1)}%</span> <span style="color:var(--ink-3)">since launch</span>`;
+  } else {
+    tk.chart?.remove(); tk.chart = tk.series = null;
+    $("chart").innerHTML = '<div class="chart-empty">Chart unavailable. Retrying shortly.</div>';
+    $("tkPrice").textContent = "–"; $("tkChange").textContent = "";
   }
   // trades
-  if (trades && trades.trades) {
+  if (Array.isArray(trades?.trades)) {
     const dec = p.decA;
     $("tkTradeRows").innerHTML = trades.trades.length ? trades.trades.map((x) => {
       const buy = x.side === "buy";
       const lsol = buy ? x.in : x.out, toks = buy ? x.out : x.in;
       return `<tr><td>${ago(x.t)}</td><td class="${buy ? "buy" : "sell"}">${buy ? "Buy" : "Sell"}</td>
         <td class="r">${lsol ? num(Number(lsol) / 1e9) : "–"}</td><td class="r">${toks ? num(Number(toks) / 10 ** dec) : "–"}</td>
-        <td class="r"><a href="${solscan("account", x.user)}" target="_blank" rel="noopener">${tokens.short(x.user)}</a></td>
-        <td class="r"><a href="${solscan("tx", x.sig)}" target="_blank" rel="noopener">${x.sig ? x.sig.slice(0, 6) + "…" : ""}</a></td></tr>`;
-    }).join("") : `<tr><td colspan="6" style="color:var(--ink-3)">No trades yet: be the first.</td></tr>`;
-  }
+        <td class="r"><a href="${esc(solscan("account",x.user))}" target="_blank" rel="noopener">${esc(tokens.short(String(x.user)))}</a></td>
+        <td class="r"><a href="${esc(solscan("tx",x.sig))}" target="_blank" rel="noopener">${x.sig ? esc(String(x.sig).slice(0, 6)) + "…" : ""}</a></td></tr>`;
+    }).join("") : `<tr><td colspan="6" style="color:var(--ink-3)">No trades yet.</td></tr>`;
+  } else $("tkTradeRows").innerHTML = '<tr><td colspan="6">Recent trades unavailable. Retrying shortly.</td></tr>';
 }
 
 function chartColors() {
@@ -1220,8 +1386,10 @@ function renderLaunch() {
   const ready = launchImage && f.name && f.symbol;
   const bad = [f.website, f.twitter, f.telegram].some((u) => u && !/^https:\/\/\S+$/.test(u));
   let label = "Launch", ok = true;
-  if (!user) label = "Connect a wallet";
+  if (!user) label = "Connect wallet";
   else if (!cfg.launches) { label = "Launches open soon"; ok = false; }
+  else if ($("lBuy").value.trim() && buy === null) { label = "Check the optional SOL amount"; ok = false; }
+  else if (!stakePool) { label = "Waiting for lSOL data"; ok = false; }
   else if (!virt) { label = "Waiting for the SOL price"; ok = false; }
   else if (!launchImage) { label = "Add an image"; ok = false; }
   else if (!f.name || !f.symbol) { label = "Name and ticker"; ok = false; }
@@ -1250,6 +1418,7 @@ $("lGo").onclick = async () => {
   if (!user) { askWallet(); return; }
   const f = launchFields(), virt = startReserve(), buy = parseUnits($("lBuy").value, 9);
   let mint = null;
+  const payer = user;
   const ok = await run($("lGo"), `Launch ${f.symbol}`, async () => {
     const r = await fetch(API + "/metadata", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...f, image: launchImage }) });
     const m = await r.json();
@@ -1261,16 +1430,21 @@ $("lGo").onclick = async () => {
     return built;
   });
   if (!ok) return;
-  if (buy && launched) {
-    await loadStakePool();
-    const q = sp.buyQuote(stakePool, launched, buy);
-    await run($("lGo"), `Buy ${f.symbol}`, () => sp.buyTx(program, stakePool, launched, user, buy, amm.atLeast(q.out, settings.slip), settings.prio));
+  if (buy && launched && user && payer === user) {
+    const current = launched, payer = user;
+    await run($("lGo"), "Buy " + f.symbol, async () => {
+      await loadStakePool();
+      const q = sp.buyQuote(stakePool, current, buy);
+      const min = amm.atLeast(q.out, settings.slip);
+      if (!min) throw Error("This amount is too small.");
+      return sp.buyTx(program, stakePool, current, payer, buy, min, settings.prio);
+    });
   }
   launchImage = null;
   for (const id of ["lName", "lSymbol", "lDesc", "lWeb", "lX", "lTg", "lBuy"]) $(id).value = "";
   $("lPreview").outerHTML = `<span class="ph" id="lPreview">+</span>`;
   render(); goToken(mint);
-  toast(`${f.symbol} is live`, "Its market is open: share this page.", "ok");
+  toast(`${f.symbol} is live`, "Share this page to open the market.", "ok");
 };
 let launched = null;
 
@@ -1281,17 +1455,41 @@ $("connect").onclick = async () => {
   askWallet();
 };
 for (const d of document.querySelectorAll("dialog")) {
+  d.setAttribute("aria-label", d.querySelector("h3")?.textContent || "Dialog");
+  d.addEventListener("close", () => { if (d.contains($("toasts"))) document.body.append($("toasts")); });
   d.addEventListener("click", (e) => { if (e.target === d || e.target.closest("[data-close]")) d.close(); });
 }
 $("settings").onclick = () => { $("setRpc").value = settings.rpc; $("setPrio").value = settings.prio; $("settingsDialog").showModal(); };
 $("setSave").onclick = () => {
-  settings.rpc = $("setRpc").value.trim();
-  settings.prio = Math.max(0, Math.round(Number($("setPrio").value) || 0));
+  const rpc = $("setRpc").value.trim(), fee = $("setPrio").value.trim();
+  const error = rpc && !validReader(rpc) ? "Enter an HTTPS address without embedded login details, or leave the field empty."
+    : !/^\d+$/.test(fee) || !Number.isSafeInteger(Number(fee)) ? "Use a whole, non-negative priority fee." : "";
+  $("setError").hidden = !error;
+  $("setError").textContent = error;
+  if (error) return;
+  const changed = rpc !== settings.rpc;
+  settings.rpc = rpc;
+  settings.prio = Number(fee);
   store.set("amm.rpc2", settings.rpc); store.set("amm.prio", settings.prio);
-  connection = new Connection(rpcUrl(), "confirmed");
+  if (changed) {
+    connection = new Connection(rpcUrl(), "confirmed");
+    pools = []; stakePool = null; reserveFree = 0n; epoch = null; unstakes = [];
+    held = null; loadedOnce = false; balances = {sol:0n,tokens:new Map()};
+    open.infoA = open.infoB = null; open.opened = null; readError = false;
+    if (!$("view-create").hidden) refreshOpenMints().then(renderOpen);
+  }
   $("settingsDialog").close();
+  render();
   loadPools();
 };
+$("newToken").onclick = () => {
+  $("newTokenForm").focus({ preventScroll:true });
+  $("newTokenForm").scrollIntoView({block:"start"});
+};
+$("lDrop").onkeydown = e => {
+  if (["Enter"," "].includes(e.key)) { e.preventDefault(); $("lImage").click(); }
+};
+$("skip").onclick = e => { e.preventDefault(); $("main").focus(); };
 const root = document.documentElement;
 $("theme").onclick = () => { root.dataset.theme = root.dataset.theme === "night" ? "blue" : "night"; store.set("theme", root.dataset.theme); };
 addEventListener("scroll", () => $("nav").classList.toggle("scrolled", scrollY > 8), { passive: true });
@@ -1307,7 +1505,7 @@ showView();
 render();
 tokens.lookup(tokens.POPULAR).then(() => tokens.prices([SOL])).then(render).catch(() => {});
 loadPools();
-setInterval(() => { if (document.visibilityState === "visible") loadPools(); }, 15000);
+setInterval(() => { if (!activeTx && document.visibilityState === "visible") loadPools(); }, 15000);
 setTimeout(async () => {
   const last = store.get("amm.wallet", "");
   const w = usable().find((x) => x.name === last);
@@ -1315,6 +1513,6 @@ setTimeout(async () => {
   try {
     const r = await w.features["standard:connect"].connect({ silent: true });
     const acc = (r.accounts || w.accounts)[0];
-    if (acc) { wallet = w; account = acc; user = new PublicKey(acc.address); onWallet(); }
+    if (acc && !wallet && store.get("amm.wallet","") === last) { wallet = w; account = acc; user = new PublicKey(acc.address); onWallet(); }
   } catch {}
 }, 400);

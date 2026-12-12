@@ -28,6 +28,18 @@
     {
       "source": "/stake",
       "destination": "/stake.html"
+    },
+    {
+      "source": "/docs",
+      "destination": "/docs.html"
+    },
+    {
+      "source": "/agents",
+      "destination": "/agents.html"
+    },
+    {
+      "source": "/mcp",
+      "destination": "/api/mcp"
     }
   ]
 }

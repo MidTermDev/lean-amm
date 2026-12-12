@@ -155,7 +155,7 @@ export function claimTx(user, stake, lamports, priority = 0) {
 import { ComputeBudgetProgram, Keypair, StakeProgram, Transaction } from "@solana/web3.js";
 import * as amm from "./amm.js";
 
-const MARGIN = 1000n; // the swap spends lSOL minted less 0.1%: the rate can move at an epoch's turn
+export const MARGIN = 1000n; // the swap spends lSOL minted less 0.1%: the rate can move at an epoch's turn
 
 function budget(units, microLamports) {
   const ixs = [ComputeBudgetProgram.setComputeUnitLimit({ units })];
