@@ -1,7 +1,7 @@
 //! Meteora DAMM v2 (its mainnet bytes, `make v2-venues`) as a reference for the curve and the fee schedule: the same
-//! reserves, range and fee terms in a DAMM v2 pool and in a Lean AMM v2 pool, the same swaps, the same outputs
-//! (DAMM v2's trader gets the Lean AMM's trader's output plus the Lean AMM's protocol fee, which DAMM v2 does not charge
-//! on top; to a unit or a part in a million, DAMM v2 working in Q64.64 square-root prices).
+//! reserves, range and fee terms in a DAMM v2 pool and in a Lean AMM v2 pool, the same swaps, the same outputs (both
+//! carve their protocol's share out of the pool's fee, so the traders get the same; to a unit, DAMM v2 working in
+//! Q64.64 square-root prices).
 use super::*;
 
 fn disc(n: &str) -> Vec<u8> { use sha2::Digest; sha2::Sha256::digest(format!("global:{n}").as_bytes())[..8].to_vec() }
@@ -88,7 +88,8 @@ fn side_by_side(r: &mut Report, root: &std::path::Path, so: &[u8], name: &str, s
                 r.check(&format!("{name}: swap of {amt} {} goes through on both or neither", if a_to_b { "A→B" } else { "B→A" }), lean.is_err() == damm.is_err(), format!("lean {lean:?} damm {damm:?}"));
                 continue;
             }
-            let ours = b1 - b0 + (p1.proto_a + p1.proto_b - p0.proto_a - p0.proto_b);
+            let ours = b1 - b0;
+            let _ = (p0, p1);
             let theirs = b2 - b1;
             let diff = (ours as f64 - theirs as f64).abs();
             let ppm = if theirs == 0 { 0.0 } else { diff * 1e6 / theirs as f64 };
@@ -97,7 +98,7 @@ fn side_by_side(r: &mut Report, root: &std::path::Path, so: &[u8], name: &str, s
             n += 1;
         }
     }
-    r.check(&format!("{name}: {n} swaps, the Lean AMM pays DAMM v2's amount less its protocol fee (largest difference {maxd} units; {:.3} ppm beyond 2 units)", worst.get()), n >= 10 && worst.get() <= 1.0, String::new());
+    r.check(&format!("{name}: {n} swaps, the Lean AMM pays what DAMM v2 pays (largest difference {maxd} units; {:.3} ppm beyond 2 units)", worst.get()), n >= 10 && worst.get() <= 1.0, String::new());
 }
 
 pub fn reference(r: &mut Report, root: &std::path::Path, so: &[u8]) {

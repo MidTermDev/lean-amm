@@ -106,7 +106,7 @@ V2SRC = $(wildcard LeanAmmV2/*.lean) lakefile.toml lean-toolchain
 v2entry_devnet = entrypointDevnet
 v2entry_test = entrypointTest
 
-v2: build/lean_amm_v2_devnet.so build/lean_amm_v2_test.so build/test_hook.so
+v2: build/lean_amm_v2_devnet.so build/lean_amm_v2_test.so build/test_hook.so build/lean_amm_v2.so
 build/lean_amm_v2_%.so: $(V2SRC)
 	$(RUN) $(LAKE) build LeanAmmV2
 	mkdir -p build

@@ -50,6 +50,8 @@ pub struct State {
     pub res_a: u64, pub res_b: u64, pub virt_a: u64, pub virt_b: u64, pub liq: u64, pub perm: u64,
     pub acc_a: u128, pub acc_b: u128, pub owed_a: u64, pub owed_b: u64, pub proto_a: u64, pub proto_b: u64,
     pub va: u64, pub risk_a: u32, pub risk_b: u32, pub positions: u64, pub adjustable: u8,
+    /// who can move or stop each token: [delegate, freeze authority, hook program, pause authority], A then B
+    pub who_a: [Address; 4], pub who_b: [Address; 4],
 }
 pub fn state(c: &Chain, p: &Pool) -> State {
     let d = c.data(&p.key);
@@ -57,7 +59,9 @@ pub fn state(c: &Chain, p: &Pool) -> State {
     let u128_ = |o: usize| u(o) as u128 | (u(o + 8) as u128) << 64;
     let u32_ = |o: usize| u32::from_le_bytes(d[o..o + 4].try_into().unwrap());
     State { res_a: u(176), res_b: u(184), virt_a: u(192), virt_b: u(200), liq: u(208), perm: u(216), acc_a: u128_(224), acc_b: u128_(240),
-        owed_a: u(256), owed_b: u(264), proto_a: u(272), proto_b: u(280), va: u(352), risk_a: u32_(376), risk_b: u32_(380), positions: u(384), adjustable: d[12] }
+        owed_a: u(256), owed_b: u(264), proto_a: u(272), proto_b: u(280), va: u(352), risk_a: u32_(376), risk_b: u32_(380), positions: u(384), adjustable: d[12],
+        who_a: std::array::from_fn(|i| Address::try_from(&d[424 + 32 * i..456 + 32 * i]).unwrap()),
+        who_b: std::array::from_fn(|i| Address::try_from(&d[552 + 32 * i..584 + 32 * i]).unwrap()) }
 }
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Pos { pub unlocked: u64, pub perm: u64, pub vested: u64, pub pend_a: u64, pub pend_b: u64 }
@@ -67,30 +71,32 @@ pub fn pos(c: &Chain, q: &Position) -> Pos {
     Pos { unlocked: u(72), perm: u(80), vested: u(88), pend_a: u(176), pend_b: u(184) }
 }
 
-/// The protocol fee rate for an LP fee rate (DESIGN-v2.md §2, linear).
-pub fn proto_rate(lp: u64) -> u64 { if lp <= 10_000_000 { 2_500_000 } else { 2_500_000 + (lp - 10_000_000) / 10 } }
+/// The protocol's share (carved out) of a pool fee rate (DESIGN-v2.md §2): half below 0.5%, 0.25% to 1%, then 0.25%
+/// plus a tenth of the excess.
+pub fn proto_rate(fee: u64) -> u64 { if fee < 5_000_000 { fee / 2 } else if fee <= 10_000_000 { 2_500_000 } else { 2_500_000 + (fee - 10_000_000) / 10 } }
 pub fn ceil_div(a: u128, b: u128) -> u128 { a.div_ceil(b) }
 
-/// A swap of `net_in` (what reached the vault) by the formulas: (paid out, new real in, new real out, LP fee, protocol fee).
-pub fn model_swap(res_in: u64, res_out: u64, virt_in: u64, virt_out: u64, net_in: u64, lp: u64, comp: u64, fee_on_input: bool) -> Option<(u64, u64, u64, u64, u64)> {
+/// A swap of `net_in` (what reached the vault) by the formulas: (paid out, new real in, new real out, LPs' fee, protocol
+/// fee). The trader pays exactly ⌈amount·fee⌉; the protocol's ⌈amount·proto⌉ is carved out of it.
+pub fn model_swap(res_in: u64, res_out: u64, virt_in: u64, virt_out: u64, net_in: u64, fee: u64, comp: u64, fee_on_input: bool) -> Option<(u64, u64, u64, u64, u64)> {
     let (ei, eo) = ((res_in + virt_in) as u128, (res_out + virt_out) as u128);
-    let proto = proto_rate(lp) as u128;
-    let (lp, n) = (lp as u128, net_in as u128);
+    let proto = proto_rate(fee) as u128;
+    let (fee, n) = (fee as u128, net_in as u128);
     if fee_on_input {
-        let (lf, pf) = (ceil_div(n * lp, DEN), ceil_div(n * proto, DEN));
-        if lf + pf >= n { return None; }
-        let x = n - lf - pf;
+        let (t, pf) = (ceil_div(n * fee, DEN), ceil_div(n * proto, DEN));
+        if pf > t || t >= n { return None; }
+        let x = n - t;
         let out = x * eo / (ei + x);
         if out == 0 || out >= res_out as u128 { return None; }
-        let c = lf * comp as u128 / 10000;
-        Some((out as u64, (res_in as u128 + x + c) as u64, res_out - out as u64, (lf - c) as u64, pf as u64))
+        let c = (t - pf) * comp as u128 / 10000;
+        Some((out as u64, (res_in as u128 + x + c) as u64, res_out - out as u64, (t - pf - c) as u64, pf as u64))
     } else {
         let g = n * eo / (ei + n);
         if g == 0 || g >= res_out as u128 { return None; }
-        let (lf, pf) = (ceil_div(g * lp, DEN), ceil_div(g * proto, DEN));
-        if lf + pf >= g { return None; }
-        let c = lf * comp as u128 / 10000;
-        Some(((g - lf - pf) as u64, res_in + net_in, (res_out as u128 - g + c) as u64, (lf - c) as u64, pf as u64))
+        let (t, pf) = (ceil_div(g * fee, DEN), ceil_div(g * proto, DEN));
+        if pf > t || t >= g { return None; }
+        let c = (t - pf) * comp as u128 / 10000;
+        Some(((g - t) as u64, res_in + net_in, (res_out as u128 - g + c) as u64, (t - pf - c) as u64, pf as u64))
     }
 }
 

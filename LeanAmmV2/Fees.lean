@@ -5,10 +5,10 @@ import LeanSVM
 
 Every rate is a number of parts in 10^9 (Meteora DAMM v2's unit: 10,000,000 = 1%).
 
-* `protocolRate`: the Lean AMM's own fee, charged on top of the pool's LP fee, as a function of that LP fee alone.
-  The owner's rule (2026-12-11): 0.25% whatever the LP fee, plus 0.1% for every 1% of LP fee above 1%, read as
-  linear (an LP fee of 1.5% pays 0.30%). DESIGN-v2.md §2 has the other reading (whole steps), which is the one-line
-  change marked below.
+* `protocolRate`: the Lean AMM's share of a swap's fee, carved out of it, as a function of the pool's fee rate in
+  force alone (the owner's rule, 2026-12-11/12): half of it below 0.5%; 0.25% from 0.5% to 1%; above 1%, 0.25% plus a
+  tenth of the fee above 1% (linear). The two lower rules meet at 0.5% (both 0.25%). The trader pays exactly the
+  pool's fee; the protocol's share comes out of it and the LPs keep the rest.
 * `baseFee`: the pool's LP fee before the dynamic part: flat, or decaying from a starting ("cliff") fee after the
   pool's activation point, linearly or exponentially, period by period (DAMM v2's fee time scheduler).
 * `variableFee`: the dynamic (volatility) part, DAMM v2's formula with a bin step of one basis point.
@@ -22,18 +22,23 @@ namespace LeanAmmV2.Fees
 
 /-- Parts per 10^9. -/
 abbrev den : UInt64 := 1000000000
-/-- 0.25%: the protocol fee on any pool. -/
+/-- 0.25%: the protocol's share from a fee of 0.5% to 1%. -/
 abbrev protoBase : UInt64 := 2500000
-/-- 1%: the LP fee above which the protocol fee grows. -/
+/-- 0.5%: below it the protocol takes half the fee. -/
+abbrev protoHalf : UInt64 := 5000000
+/-- 1%: the fee above which the protocol's share grows by a tenth of the excess. -/
 abbrev protoKnee : UInt64 := 10000000
-/-- The highest LP fee a swap pays: 89%, so that LP fee and protocol fee together stay under 99% (98.05% at most). -/
+/-- The highest fee a swap pays: 89%. -/
 abbrev maxLp : UInt64 := 890000000
+/-- The lowest fee a pool may charge, at any point of its schedule: 0.05%. -/
+abbrev minFee : UInt64 := 500000
 
-/-- The protocol fee rate for an LP fee rate `lp`: 0.25%, plus a tenth of the LP fee above 1% (0.1% per 1%). -/
-@[inline] def protocolRate (lp : UInt64) : UInt64 :=
-  if lp <= protoKnee then protoBase
-  -- the step reading would be: protoBase + (lp - protoKnee) / protoKnee * 1000000
-  else protoBase + (lp - protoKnee) / 10
+/-- The protocol's share (a rate of 10^9, carved out of the fee) for a pool fee rate `fee`: half of it below 0.5%,
+0.25% up to 1%, then 0.25% plus a tenth of the fee above 1%. -/
+@[inline] def protocolRate (fee : UInt64) : UInt64 :=
+  if fee < protoHalf then fee / 2
+  else if fee <= protoKnee then protoBase
+  else protoBase + (fee - protoKnee) / 10
 
 /-- `x` raised to the `p`-th power where `x` is a fraction of 10^18 (`x ≤ 10^18`), by squaring; rounded down at
 each step. -/
@@ -73,7 +78,8 @@ or `cliff·(1 − reduction/10000)^k` (`mode` 2). Pool creation checks `k·reduc
 `vfc` (at most 2^24 − 1): ⌈(va · 1)^2 · vfc / 10^11⌉ (DAMM v2, its bin step of one basis point). -/
 @[inline] def variableFee (va vfc : UInt64) : SolanaM UInt64 := mulDiv64Ceil (va * va) vfc 100000000000
 
-/-- The LP fee rate a swap pays: base plus dynamic part, at most `maxLp`. -/
+/-- The fee rate a swap pays (the trader's whole fee, the protocol's share carved out of it): base plus dynamic
+part, at most `maxLp`. -/
 @[inline] def lpRate (base var : UInt64) : UInt64 :=
   let t := base + var
   if t > maxLp then maxLp else t

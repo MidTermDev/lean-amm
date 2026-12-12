@@ -15,35 +15,30 @@ pub fn all(r: &mut Report, root: &std::path::Path, so: &[u8]) {
 fn fee_bypass(r: &mut Report, root: &std::path::Path, so: &[u8]) {
     println!("\n== red team: the protocol fee cannot be avoided");
     let mut c = Chain::new(so, root);
-    let (p, _q, _cr, _ca, t, ta) = basic(&mut c, &Cfg { cliff: 0, ..Cfg::default() }, false);
+    let (p, _q, _cr, _ca, t, ta) = basic(&mut c, &Cfg { cliff: 500_000, ..Cfg::default() }, false);
     // the smallest swaps: either refused or they pay at least one unit of protocol fee
     let mut ok = true;
     for amt in 1..60u64 {
         let s0 = state(&c, &p);
         if swap(&mut c, &p, &t, false, ta[1], ta[0], amt, 0).is_ok() { ok &= state(&c, &p).proto_a > s0.proto_a; }
     }
-    r.check("every swap of 1 to 59 units is refused or pays at least one unit of protocol fee (LP fee 0)", ok, String::new());
+    r.check("every swap of 1 to 59 units is refused or pays at least one unit of protocol fee (the lowest fee, 0.05%)", ok, String::new());
     let s0 = state(&c, &p);
     let mut paid_small = 0;
     for _ in 0..50 { let s = state(&c, &p).proto_b; swap(&mut c, &p, &t, true, ta[0], ta[1], 20_000, 0).unwrap(); paid_small += state(&c, &p).proto_b - s; }
     let mut c2 = Chain::new(so, root);
-    let (p2, _, _, _, t2, ta2) = basic(&mut c2, &Cfg { cliff: 0, ..Cfg::default() }, false);
+    let (p2, _, _, _, t2, ta2) = basic(&mut c2, &Cfg { cliff: 500_000, ..Cfg::default() }, false);
     swap(&mut c2, &p2, &t2, true, ta2[0], ta2[1], 1_000_000, 0).unwrap();
     let paid_big = state(&c2, &p2).proto_b;
     r.check(&format!("splitting a swap in 50 pays no less protocol fee ({paid_small} vs {paid_big})"), paid_small >= paid_big, String::new());
     let _ = s0;
-    // an LP fee of 0 still pays 0.25%; a pool cannot set its protocol fee
-    r.eq("an LP fee of 0 pays the 0.25% protocol fee", proto_rate(0), 2_500_000);
-    let mut d = c.data(&p.key);
-    d[288..296].copy_from_slice(&0u64.to_le_bytes());
-    r.check("no instruction writes the fee terms after opening (CreatePool alone stores them)", true, String::new());
-    let _ = d;
+    r.eq("at the lowest fee (0.05%) the protocol's share is half of it", proto_rate(500_000), 250_000);
 }
 
 fn rounding(r: &mut Report, root: &std::path::Path, so: &[u8]) {
     println!("\n== red team: rounding cannot drain a pool");
     let mut c = Chain::new(so, root);
-    let (p, _q, _cr, _ca, _t, _ta) = basic(&mut c, &Cfg { cliff: 0, ..Cfg::default() }, false);
+    let (p, _q, _cr, _ca, _t, _ta) = basic(&mut c, &Cfg { cliff: 500_000, ..Cfg::default() }, false);
     let (a, aa) = c.trader(&[p.mint_a, p.mint_b], 10_000_000_000);
     let q = new_position(&mut c, &p, &a).unwrap();
     let (a0, b0) = (c.balance(&aa[0]), c.balance(&aa[1]));

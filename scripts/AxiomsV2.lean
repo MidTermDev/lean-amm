@@ -3,10 +3,12 @@ import LeanAmmV2.Proofs
 -- `make v2-proofs`: what each theorem about Lean AMM v2 rests on
 #print axioms LeanAmmV2.Proofs.protocolRate_toNat
 #print axioms LeanAmmV2.Proofs.protocolRate_examples
-#print axioms LeanAmmV2.Proofs.protocolRate_ge
+
 #print axioms LeanAmmV2.Proofs.protocolRate_mono
 #print axioms LeanAmmV2.Proofs.lpRate_le
-#print axioms LeanAmmV2.Proofs.total_fee_le
+#print axioms LeanAmmV2.Proofs.protocolRate_meets
+#print axioms LeanAmmV2.Proofs.protocolRate_step
+#print axioms LeanAmmV2.Proofs.protocolRate_le
 #print axioms LeanAmmV2.Proofs.swapIn_ok
 #print axioms LeanAmmV2.Proofs.swapOut_ok
 #print axioms LeanAmmV2.Proofs.addStep_ok

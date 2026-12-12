@@ -35,7 +35,8 @@ pub fn core(r: &mut Report, root: &std::path::Path, so: &[u8]) {
     r.eq("swap A→B: reserves", (s1.res_a, s1.res_b), (m.1, m.2));
     r.eq("swap A→B: LP fee owed to positions, protocol fee kept, in B", (s1.owed_b, s1.proto_b, s1.owed_a, s1.proto_a), (m.3, m.4, 0, 0));
     let gross = m.0 + m.3 + m.4;
-    r.eq("swap A→B: LP fee is ⌈1% of the gross⌉, protocol ⌈0.25%⌉", (m.3, m.4), (gross.div_ceil(100), (gross as u128 * 25).div_ceil(10000) as u64));
+    r.eq("swap A→B: the trader pays exactly the pool's 1% (⌈1% of the gross⌉); the protocol's ⌈0.25%⌉ is carved out of it",
+        (m.3 + m.4, m.4), (gross.div_ceil(100), (gross as u128 * 25).div_ceil(10000) as u64));
     r.check("swap A→B: k did not fall", (s1.res_a as u128) * (s1.res_b as u128 + 0) >= (s0.res_a as u128) * (s0.res_b as u128), String::new());
     // B → A
     let before = c.balance(&ta[0]);
@@ -110,26 +111,36 @@ fn one_swap(c: &mut Chain, p: &Pool, t: &Keypair, ta: &[Address], a_to_b: bool, 
 }
 
 pub fn fee_table(r: &mut Report, root: &std::path::Path, so: &[u8]) {
-    println!("\n== the protocol fee: 0.25% on top of any LP fee, plus 0.1% per 1% of LP fee above 1% (linear)");
-    for (lp, want) in [(0u64, 2_500_000u64), (1_000_000, 2_500_000), (5_000_000, 2_500_000), (10_000_000, 2_500_000), (15_000_000, 3_000_000),
-        (20_000_000, 3_500_000), (25_000_000, 4_000_000), (100_000_000, 11_500_000), (500_000_000, 51_500_000), (890_000_000, 90_500_000)] {
-        r.eq(&format!("formula: LP fee {}% → protocol {}%", lp as f64 / 1e7, want as f64 / 1e7), proto_rate(lp), want);
+    println!("\n== the protocol's share, carved out of the pool's fee: half below 0.5%, 0.25% to 1%, then +0.1% per 1% (linear)");
+    for (fee, want) in [(500_000u64, 250_000u64), (1_000_000, 500_000), (3_000_000, 1_500_000), (4_999_999, 2_499_999), (5_000_000, 2_500_000),
+        (7_500_000, 2_500_000), (10_000_000, 2_500_000), (15_000_000, 3_000_000), (20_000_000, 3_500_000), (25_000_000, 4_000_000),
+        (100_000_000, 11_500_000), (500_000_000, 51_500_000), (890_000_000, 90_500_000)] {
+        r.eq(&format!("formula: pool fee {}% → protocol {}%", fee as f64 / 1e7, want as f64 / 1e7), proto_rate(fee), want);
         let mut c = Chain::new(so, root);
-        let cfg = Cfg { cliff: lp, ..Cfg::default() };
+        let cfg = Cfg { cliff: fee, ..Cfg::default() };
         let (p, _q, _cr, _ca, t, ta) = basic(&mut c, &cfg, false);
         let s0 = state(&c, &p);
         let amt = 50_000_000;
         let g = (amt as u128 * s0.res_b as u128 / (s0.res_a as u128 + amt as u128)) as u64;
+        let tot = (g as u128 * fee as u128).div_ceil(DEN) as u64;
+        let pf_w = (g as u128 * want as u128).div_ceil(DEN) as u64;
         let (out, lpf, pf) = one_swap(&mut c, &p, &t, &ta, true, amt).unwrap();
-        r.eq(&format!("swap at LP fee {}%: LP fee ⌈gross·lp⌉, protocol ⌈gross·{}%⌉, trader the rest", lp as f64 / 1e7, want as f64 / 1e7),
-            (lpf, pf, out), ((g as u128 * lp as u128).div_ceil(DEN) as u64, (g as u128 * want as u128).div_ceil(DEN) as u64,
-            g - (g as u128 * lp as u128).div_ceil(DEN) as u64 - (g as u128 * want as u128).div_ceil(DEN) as u64));
+        r.eq(&format!("swap at {}%: the trader pays exactly ⌈gross·fee⌉, the protocol gets ⌈gross·{}%⌉ of it, the LPs the rest", fee as f64 / 1e7, want as f64 / 1e7),
+            (out, pf, lpf), (g - tot, pf_w, tot - pf_w));
     }
     let mut c = Chain::new(so, root);
     let ma = c.mint(false, 6, &[], false);
     let mb = c.mint(false, 6, &[], false);
     let (cr, _) = c.trader(&[ma, mb], 1_000_000_000_000);
-    r.refused("an LP fee above 89% is refused", open_pool(&mut c, &cr, ma, mb, &Cfg { cliff: 890_000_001, ..Cfg::default() }).map(|_| ()), &custom(BAD_PARAMS));
+    r.refused("a fee above 89% is refused", open_pool(&mut c, &cr, ma, mb, &Cfg { cliff: 890_000_001, ..Cfg::default() }).map(|_| ()), &custom(BAD_PARAMS));
+    r.refused("a fee below 0.05% is refused", open_pool(&mut c, &cr, ma, mb, &Cfg { cliff: 499_999, ..Cfg::default() }).map(|_| ()), &custom(BAD_PARAMS));
+    r.refused("a fee of 0 is refused", open_pool(&mut c, &cr, ma, mb, &Cfg { cliff: 0, ..Cfg::default() }).map(|_| ()), &custom(BAD_PARAMS));
+    r.refused("a linear schedule ending below 0.05% is refused", open_pool(&mut c, &cr, ma, mb,
+        &Cfg { sched: 1, cliff: 100_000_000, periods: 10, freq: 60, red: 9_960_000, ..Cfg::default() }).map(|_| ()), &custom(BAD_PARAMS));
+    r.refused("an exponential schedule ending below 0.05% is refused", open_pool(&mut c, &cr, ma, mb,
+        &Cfg { sched: 2, cliff: 100_000_000, periods: 100, freq: 60, red: 5000, ..Cfg::default() }).map(|_| ()), &custom(BAD_PARAMS));
+    r.ok("a schedule ending at exactly 0.05% opens", open_pool(&mut c, &cr, ma, mb,
+        &Cfg { sched: 1, cliff: 100_000_000, periods: 10, freq: 60, red: 9_950_000, ..Cfg::default() }).map(|_| ()));
 }
 
 pub fn modes(r: &mut Report, root: &std::path::Path, so: &[u8]) {
@@ -231,11 +242,11 @@ pub fn schedules(r: &mut Report, root: &std::path::Path, so: &[u8]) {
             let g = (amt as u128 * s0.res_b as u128 / (s0.res_a as u128 + amt as u128)) as u64;
             let kk = k.min(10);
             let rate = if sched == 1 { 500_000_000 - kk * red } else { exp_fee(500_000_000, red, kk) };
-            let (_, lpf, _) = one_swap(&mut c, &p, &t, &ta, true, amt).unwrap();
-            good &= lpf == (g as u128 * rate as u128).div_ceil(DEN) as u64;
+            let (_, lpf, pf) = one_swap(&mut c, &p, &t, &ta, true, amt).unwrap();
+            good &= lpf + pf == (g as u128 * rate as u128).div_ceil(DEN) as u64 && pf == (g as u128 * proto_rate(rate) as u128).div_ceil(DEN) as u64;
             seen.push(rate as f64 / 1e7);
         }
-        r.check(&format!("schedule {sched}: LP fee after k periods ({seen:?} %)"), good, String::new());
+        r.check(&format!("schedule {sched}: the fee after k periods, the protocol's share following it ({seen:?} %)"), good, String::new());
     }
     let mut c = Chain::new(so, root);
     let act = c.slot() + 50;
@@ -273,8 +284,8 @@ pub fn dynamic(r: &mut Report, root: &std::path::Path, so: &[u8]) {
     let var = (va as u128 * va as u128 * 1000).div_ceil(100_000_000_000) as u64;
     let rate = (10_000_000 + var).min(890_000_000);
     let (_, lpf, pf) = one_swap(&mut c, &p, &t, &ta, true, amt).unwrap();
-    r.eq(&format!("the next swap pays base + ⌈va²·vfc/10^11⌉ = {}%", rate as f64 / 1e7), lpf, (g as u128 * rate as u128).div_ceil(DEN) as u64);
-    r.eq("and the protocol fee follows the higher LP fee", pf, (g as u128 * proto_rate(rate) as u128).div_ceil(DEN) as u64);
+    r.eq(&format!("the next swap pays base + ⌈va²·vfc/10^11⌉ = {}%", rate as f64 / 1e7), lpf + pf, (g as u128 * rate as u128).div_ceil(DEN) as u64);
+    r.eq("and the protocol's share follows the fee in force", pf, (g as u128 * proto_rate(rate) as u128).div_ceil(DEN) as u64);
     c.warp(500);
     let _ = one_swap(&mut c, &p, &t, &ta, false, 1_000).unwrap();
     let va2 = state(&c, &p).va;
@@ -378,6 +389,11 @@ pub fn extensions(r: &mut Report, root: &std::path::Path, so: &[u8]) {
         let s = state(&c, &p);
         let want = (1u32 << bit) | if ext == Ext::DefaultFrozen { 1 << 29 | 1 << 31 } else { 0 };
         r.eq(&format!("{name}: recorded in the pool's risk bits"), (s.risk_a, s.risk_b), (want, 0));
+        let pk = c.payer.pubkey();
+        let z = Address::default();
+        let who_want = match &ext { Ext::PermanentDelegate(d) => [*d, z, z, z], Ext::TransferHook(h) => [z, z, *h, z], Ext::Pausable => [z, z, z, pk],
+            Ext::DefaultFrozen => [z, pk, z, z], _ => [z, z, z, z] };
+        r.eq(&format!("{name}: the pool records who can move or stop the token"), (s.who_a, s.who_b), (who_want, [z; 4]));
         let fee = |x: u64| if let Ext::TransferFee(bps, max) = ext { ((x as u128 * bps as u128).div_ceil(10000) as u64).min(max) } else { 0 };
         r.eq(&format!("{name}: the reserve is what arrived"), s.res_a, cfg.send_a - fee(cfg.send_a));
         let (t, ta) = c.trader(&[ma, mb], 1_000_000_000_000);
@@ -451,6 +467,7 @@ pub fn extensions(r: &mut Report, root: &std::path::Path, so: &[u8]) {
     let (cr, _) = c.trader(&[ma, mb], 1_000_000_000_000);
     let (p, _) = open_pool(&mut c, &cr, ma, mb, &Cfg::default()).unwrap();
     r.eq("freeze authority: recorded (bit 31)", state(&c, &p).risk_a, 1 << 31);
+    r.eq("freeze authority: its address recorded", state(&c, &p).who_a[1], c.payer.pubkey());
     // a hook mint with every other risky extension at once
     let mut c = Chain::new(so, root);
     let h = c.hook;

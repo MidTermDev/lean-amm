@@ -98,7 +98,10 @@ abbrev pRiskA  : UInt64 := 376  -- u32: what mint A can do (bit t: Token-2022 ex
 abbrev pRiskB  : UInt64 := 380  --   30 an extension this program does not know; 31 a freeze authority)
 abbrev pPositions : UInt64 := 384
 abbrev pCreator : UInt64 := 392
--- 424..1024: room for later versions (rewards)
+-- who can move or stop each token in the pool's vaults (zero when nobody), 32 bytes each, A then B:
+abbrev pWhoA   : UInt64 := 424  -- +0 permanent delegate, +32 freeze authority, +64 transfer hook program, +96 pause
+abbrev pWhoB   : UInt64 := 552  --   authority (Token-2022 extensions 12, 14, 26; the mint's freeze authority)
+-- 680..1024: room for later versions (rewards)
 
 abbrev qPool     : UInt64 := 8
 abbrev qNft      : UInt64 := 40
@@ -163,10 +166,18 @@ abbrev minLiquidity : UInt64 := 1000
   return (← loadU64 p 0) == TOKEN_PROG_W0 && (← loadU64 p 8) == TOKEN_PROG_W1 &&
     (← loadU64 p 16) == TOKEN_PROG_W2 && (← loadU64 p 24) == TOKEN_PROG_W3
 
+/-- The address a Token-2022 extension of type `t` (its value at `off`, `len` bytes) names as able to move or stop
+tokens, copied to its place at `who`: the permanent delegate (12), the transfer hook's program (14), the pause
+authority (26). -/
+@[noinline] def noteWho (who data off len stop : UInt64) (t : UInt16) : SolanaM Unit := do
+  if t == 12 && len >= 32 && off + 32 <= stop then pubkeyCopy who (data + off)
+  else if t == 14 && len >= 64 && off + 64 <= stop then pubkeyCopy (who + 64) (data + off + 32)
+  else if t == 26 && len >= 32 && off + 32 <= stop then pubkeyCopy (who + 96) (data + off)
+
 /-- What a mint of `tokProg` can do, as the pool records it (bit t: Token-2022 extension t is present; bit 29: new
 accounts start frozen; bit 30: an extension of a type above 28; bit 31: it has a freeze authority), its TLV entries
-from `off` to `stop` read with at most `fuel` steps. -/
-def riskBits (data off stop acc : UInt64) (fuel : UInt64) : SolanaM UInt64 := do
+from `off` to `stop` read with at most `fuel` steps; the addresses behind them written at `who` (`noteWho`). -/
+def riskBits (data off stop acc who : UInt64) (fuel : UInt64) : SolanaM UInt64 := do
   if h : fuel = 0 then
     return acc
   else
@@ -178,7 +189,8 @@ def riskBits (data off stop acc : UInt64) (fuel : UInt64) : SolanaM UInt64 := do
     -- DefaultAccountState (6): its one byte, 2 = frozen
     let st ← if t == 6 && len >= 1 && off + 5 <= stop then loadU8 data (off + 4) else pure 0
     let frozen : UInt64 := if st == 2 then (1 : UInt64) <<< 29 else 0
-    riskBits data (off + 4 + len.toUInt64) stop (acc ||| bit ||| frozen) (fuel - 1)
+    noteWho who data (off + 4) len.toUInt64 stop t
+    riskBits data (off + 4 + len.toUInt64) stop (acc ||| bit ||| frozen) who (fuel - 1)
 termination_by fuel.toNat
 decreasing_by
   have h1 : (1 : UInt64).toNat = 1 := rfl
@@ -192,16 +204,18 @@ decreasing_by
 
 /-- A mint of `tokProg`, initialized, any extension: its decimals and what it can do (`riskBits`), stored at
 `dst` (decimals) and `dst2` (u32 risk). -/
-@[noinline] def checkMint (mint tokProg : AccountView) (dDec dRisk : Ptr) : SolanaM Unit := do
+@[noinline] def checkMint (mint tokProg : AccountView) (dDec dRisk who : Ptr) : SolanaM Unit := do
   SolanaM.require (← pubkeyEq (AccountView.ownerPtr mint) (AccountView.keyPtr tokProg)) E.badMint
   let len ← AccountView.dataLen mint
   SolanaM.require (len >= 82) E.badMint
   let d := AccountView.dataPtr mint
   SolanaM.require ((← loadU8 d 45) == 1) E.badMint
-  let freeze : UInt64 := if (← loadU32 d 46) == 1 then (1 : UInt64) <<< 31 else 0
+  let hasFreeze := (← loadU32 d 46) == 1
+  let freeze : UInt64 := if hasFreeze then (1 : UInt64) <<< 31 else 0
+  if hasFreeze then pubkeyCopy (who + 32) (d + 50)
   let ext ← if len > 82 then do
       SolanaM.require (len >= 166 && (← loadU8 d 165) == 1) E.badMint
-      riskBits d 166 len 0 64
+      riskBits d 166 len 0 who 64
     else pure 0
   storeU8 dDec 0 (← loadU8 d 44)
   storeU32 dRisk 0 (ext ||| freeze).toUInt32
@@ -293,45 +307,46 @@ proves what they compute. -/
   if b <= 0xFFFFFFFFFFFFFFFF / a then isqrt64 (a * b) else isqrt64 a * isqrt64 b
 
 /-- A swap of `netIn` (what reached the vault) into a pool with effective reserves `effIn`, `effOut` (real plus
-virtual) and real reserves `resIn`, `resOut`, at LP fee `lp` and protocol fee `proto` (of 10^9) taken from the
-input, a share `comp` (of 10^4) of the LP fee compounding into the reserves: what the trader is paid, the real
-reserves after, the LP fee for positions, the protocol fee. -/
-def swapIn (resIn resOut effIn effOut netIn lp proto comp : UInt64) :
+virtual) and real reserves `resIn`, `resOut`, at the pool's fee `fee` (of 10^9) taken from the input; the protocol's
+share `proto` (of 10^9) is carved out of that fee; a share `comp` (of 10^4) of the LPs' part compounds into the
+reserves. The trader pays exactly `⌈netIn·fee⌉`; of it the protocol gets `⌈netIn·proto⌉` and the LPs the rest.
+Returns what the trader is paid, the real reserves after, the LPs' fee for positions, the protocol's fee. -/
+def swapIn (resIn resOut effIn effOut netIn fee proto comp : UInt64) :
     SolanaM (UInt64 × UInt64 × UInt64 × UInt64 × UInt64) := do
-  let lpFee ← mulDivCeil netIn lp Fees.den
+  let total ← mulDivCeil netIn fee Fees.den
   let protoFee ← mulDivCeil netIn proto Fees.den
-  let fees ← checkedAdd64 lpFee protoFee
-  SolanaM.require (fees < netIn) E.slippage
-  let x := netIn - fees
-  let total ← checkedAdd64 effIn x
-  let out ← mulDiv x effOut total
+  SolanaM.require (protoFee <= total && total < netIn) E.slippage
+  let lpFee := total - protoFee
+  let x := netIn - total
+  let sum ← checkedAdd64 effIn x
+  let out ← mulDiv x effOut sum
   SolanaM.require (out > 0 && out < resOut) E.slippage
   let c ← mulDiv lpFee comp 10000
   let newIn ← checkedAdd64 resIn (x + c)
   return (out, newIn, resOut - out, lpFee - c, protoFee)
 
-/-- As `swapIn`, the fees taken from the output. -/
-def swapOut (resIn resOut effIn effOut netIn lp proto comp : UInt64) :
+/-- As `swapIn`, the fee taken from the output: the trader gets the curve's output less `⌈gross·fee⌉`. -/
+def swapOut (resIn resOut effIn effOut netIn fee proto comp : UInt64) :
     SolanaM (UInt64 × UInt64 × UInt64 × UInt64 × UInt64) := do
-  let total ← checkedAdd64 effIn netIn
-  let gross ← mulDiv netIn effOut total
+  let sum ← checkedAdd64 effIn netIn
+  let gross ← mulDiv netIn effOut sum
   SolanaM.require (gross > 0 && gross < resOut) E.slippage
-  let lpFee ← mulDivCeil gross lp Fees.den
+  let total ← mulDivCeil gross fee Fees.den
   let protoFee ← mulDivCeil gross proto Fees.den
-  let fees ← checkedAdd64 lpFee protoFee
-  SolanaM.require (fees < gross) E.slippage
+  SolanaM.require (protoFee <= total && total < gross) E.slippage
+  let lpFee := total - protoFee
   let c ← mulDiv lpFee comp 10000
   let newIn ← checkedAdd64 resIn netIn
-  return (gross - fees, newIn, resOut - gross + c, lpFee - c, protoFee)
+  return (gross - total, newIn, resOut - gross + c, lpFee - c, protoFee)
 
 /-- A swap: `swapIn` or `swapOut` on the effective reserves (`virtIn`, `virtOut` the virtual ones). -/
-def swapStep (resIn resOut virtIn virtOut netIn lp proto comp : UInt64) (feeOnInput : Bool) :
+def swapStep (resIn resOut virtIn virtOut netIn fee proto comp : UInt64) (feeOnInput : Bool) :
     SolanaM (UInt64 × UInt64 × UInt64 × UInt64 × UInt64) := do
   let effIn ← checkedAdd64 resIn virtIn
   let effOut ← checkedAdd64 resOut virtOut
   SolanaM.require (effIn > 0 && effOut > 0 && comp <= 10000) E.math
-  if feeOnInput then swapIn resIn resOut effIn effOut netIn lp proto comp
-  else swapOut resIn resOut effIn effOut netIn lp proto comp
+  if feeOnInput then swapIn resIn resOut effIn effOut netIn fee proto comp
+  else swapOut resIn resOut effIn effOut netIn fee proto comp
 
 /-- The liquidity `n` of a side with reserve `res` pays for (none needed of a side with no reserve). -/
 def shareOf (n liq res : UInt64) : SolanaM UInt64 :=
@@ -481,6 +496,9 @@ its pending fees; its checkpoints moved to now. Call before its liquidity change
     SolanaM.require (freq > 0 && periods > 0 && red > 0 && red <= cliff / periods) E.badParams
   if sched == 2 then
     SolanaM.require (freq > 0 && periods > 0 && red > 0 && red < 10000) E.badParams
+  -- the fee is never below 0.05%: neither at the start nor at the end of its schedule
+  let last ← Fees.baseFee sched cliff periods freq red 0 0xFFFFFFFFFFFFFFFF
+  SolanaM.require (cliff >= Fees.minFee && last >= Fees.minFee) E.badParams
   if dyn == 1 then
     SolanaM.require ((← loadU16 ix 82) < (← loadU16 ix 84) && (← loadU16 ix 86) < 10000 &&
       (← loadU32 ix 88) < 16777216 && (← loadU32 ix 92) < 16777216) E.badParams
@@ -582,8 +600,8 @@ the pool's accumulators as checkpoints; its NFT minted to `nftAcct` and the mint
   let bump ← loadU8 ix 1
   checkAuth auth pool bump progId
   let d := AccountView.dataPtr pool
-  checkMint mintA progA (d + pDecA) (d + pRiskA)
-  checkMint mintB progB (d + pDecB) (d + pRiskB)
+  checkMint mintA progA (d + pDecA) (d + pRiskA) (d + pWhoA)
+  checkMint mintB progB (d + pDecB) (d + pRiskB) (d + pWhoB)
   checkVault vaultA mintA progA auth
   checkVault vaultB mintB progB auth
   checkNftMint nftMint auth

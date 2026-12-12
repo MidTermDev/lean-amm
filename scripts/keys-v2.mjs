@@ -2,9 +2,10 @@
 // little-endian words lean-svm compares, and tests-v2/keys.json.
 import { writeFileSync } from 'node:fs';
 
-// The fee destination: the owner of the token accounts ClaimProtocol pays (a wallet or a multisig vault the owner
-// controls). The mainnet one is not set yet: left null it is a placeholder, which `make v2-mainnet` refuses to build.
-const MAINNET = null;
+// The fee destination: the owner of the token accounts ClaimProtocol pays. Mainnet (the owner's decision,
+// 2026-12-12): the owner's deployer wallet, also the program's upgrade authority. Set to null, it becomes a
+// placeholder, which `make v2-mainnet` refuses to build.
+const MAINNET = 'FPgQsNzM9kyPYP9bVM5513mDJNbqKGLkAtirSGC9h37F';
 // devnet: the devnet deployer wallet (devnet SOL only)
 const DEVNET = 'GS9oLBwqu8FQg6Jcq3EVHYUfXRspguijXy2m8bpYPHq8';
 // LiteSVM tests only

@@ -3,11 +3,11 @@ by `node scripts/keys-v2.mjs`; do not edit). -/
 
 namespace LeanAmmV2.Keys
 
-/-- the protocol fee destination, mainnet (PLACEHOLDER): `8J8hBo1vJtUzAcv5DFhjwkhL53ZZPonsdAimgmsfy7e7` -/
-abbrev feeMain0 : UInt64 := 0x6d6d612d6e61656c
-abbrev feeMain1 : UInt64 := 0x206565662032762d
-abbrev feeMain2 : UInt64 := 0x4c4f484543414c50
-abbrev feeMain3 : UInt64 := 0x2020202020524544
+/-- the protocol fee destination, mainnet: `FPgQsNzM9kyPYP9bVM5513mDJNbqKGLkAtirSGC9h37F` -/
+abbrev feeMain0 : UInt64 := 0x25bec25b20f5d2d5
+abbrev feeMain1 : UInt64 := 0xbfa2a23a15518e09
+abbrev feeMain2 : UInt64 := 0xe41bffd5a4a29806
+abbrev feeMain3 : UInt64 := 0x928b48c7a0a9f960
 /-- the protocol fee destination, devnet (the devnet deployer wallet): `GS9oLBwqu8FQg6Jcq3EVHYUfXRspguijXy2m8bpYPHq8` -/
 abbrev feeDev0 : UInt64 := 0x8b731813e1c550e5
 abbrev feeDev1 : UInt64 := 0xfdba883773c9c07b

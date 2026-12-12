@@ -4,15 +4,15 @@ import LeanAmmV2.Proofs.Wide
 # What a swap, an add and a remove compute, proven of the program's own functions
 
 `swapIn`, `swapOut`, `addStep` and `removeStep` are the functions the program's instructions work their amounts out
-with (`LeanAmmV2.Program`); these theorems step through them as lean-svm runs them (its `SolanaM`), with lean-svm's
-proven 128-bit multiply-and-divide (`LeanAmm.Verify` has the stepping lemmas). Whenever one succeeds:
+with (`LeanAmmV2.Program`); these theorems step through them as lean-svm runs them (its `SolanaM`), with the
+program's own proven multiply-and-divide (`LeanAmm.Verify` has the stepping lemmas). Whenever one succeeds:
 
-* **the books balance to the unit** (`swapIn_ok`, `swapOut_ok`): the input side's reserve plus the LP fee and
-  protocol fee it keeps grows by exactly what arrived; the output side's reserve shrinks by exactly what is paid
-  out plus the fees it keeps. So what a vault holds beyond what the pool owes from it (reserve + LP fees owed +
-  protocol fees) never changes in a swap: the pool can always pay what it owes;
-* **the fees are exact**: LP fee ⌈amount·lp/10^9⌉ and protocol fee ⌈amount·proto/10^9⌉ of the amount they are taken
-  from, rounded up (in the pool's favour), the protocol fee at least one unit whenever its rate is not zero;
+* **the trader pays exactly the pool's fee** (`swapIn_ok`, `swapOut_ok`): ⌈amount·fee/10^9⌉ of the amount it is taken
+  from, rounded up, and is priced on the rest; **the protocol's share is carved out of it**: ⌈amount·proto/10^9⌉,
+  never more than the fee; the LPs get the rest (less the compounding share, which goes into the reserve);
+* **the books balance to the unit**: the input side's reserve plus the fees it keeps grows by exactly what arrived;
+  the output side's reserve shrinks by exactly what is paid out plus the fees it keeps. So what a vault holds beyond
+  what the pool owes from it (reserve + LP fees owed + protocol fees) never changes in a swap;
 * **the curve never loses value**: the product of the effective reserves does not fall, and the real reserve paid
   from is never emptied;
 * an add pays for its liquidity, rounded up, never more than arrived (`addStep_ok`); a remove pays at most its share,
@@ -43,31 +43,31 @@ theorem cp_lt (a b x : Nat) (ha : 0 < a) (hb : 0 < b) : x * b / (a + x) < b := b
 
 abbrev den : Nat := 1000000000
 
-/-- A swap with the fees taken from the input. -/
-theorem swapIn_ok (resIn resOut effIn effOut netIn lp proto comp : UInt64) (s s' : SvmState)
+/-- A swap with the fee taken from the input. -/
+theorem swapIn_ok (resIn resOut effIn effOut netIn fee proto comp : UInt64) (s s' : SvmState)
     (out newIn newOut lpC pf : UInt64) (hcomp : comp.toNat ≤ 10000)
-    (h : swapIn resIn resOut effIn effOut netIn lp proto comp s = .ok (out, newIn, newOut, lpC, pf) s') :
-    -- the fees, exactly, rounded up
-    pf.toNat = (netIn.toNat * proto.toNat + den - 1) / den ∧
-    lpC.toNat ≤ (netIn.toNat * lp.toNat + den - 1) / den ∧
+    (h : swapIn resIn resOut effIn effOut netIn fee proto comp s = .ok (out, newIn, newOut, lpC, pf) s') :
+    ∃ T : Nat,
+    -- the trader pays exactly the pool's fee, rounded up, and is priced on the rest
+    T = (netIn.toNat * fee.toNat + den - 1) / den ∧ T < netIn.toNat ∧
+    out.toNat = (netIn.toNat - T) * effOut.toNat / (effIn.toNat + (netIn.toNat - T)) ∧
+    -- the protocol's share is carved out of it: ⌈netIn·proto⌉ ≤ T, the LPs get the rest (less compounding)
+    pf.toNat = (netIn.toNat * proto.toNat + den - 1) / den ∧ pf.toNat ≤ T ∧ lpC.toNat ≤ T - pf.toNat ∧
     -- the books: the input side keeps exactly what arrived; the output side pays exactly `out`
     newIn.toNat + lpC.toNat + pf.toNat = resIn.toNat + netIn.toNat ∧
     newOut.toNat + out.toNat = resOut.toNat ∧
     0 < out.toNat ∧ out.toNat < resOut.toNat ∧
     -- the curve: the effective reserves' product does not fall
-    (effIn.toNat + (newIn.toNat - resIn.toNat)) * (effOut.toNat - out.toNat) ≥ effIn.toNat * effOut.toNat ∧
-    resIn.toNat ≤ newIn.toNat := by
+    (effIn.toNat + (newIn.toNat - resIn.toNat)) * (effOut.toNat - out.toNat) ≥ effIn.toNat * effOut.toNat := by
   unfold swapIn at h
-  obtain ⟨lf, s1, h1, k1⟩ := bind_ok h
-  obtain ⟨rfl, _, hlf⟩ := mulDivCeil_ok h1
+  obtain ⟨tot, s1, h1, k1⟩ := bind_ok h
+  obtain ⟨rfl, _, htot⟩ := mulDivCeil_ok h1
   obtain ⟨pf', s2, h2, k2⟩ := bind_ok k1
   obtain ⟨rfl, _, hpf⟩ := mulDivCeil_ok h2
-  obtain ⟨fees, s3, h3, k3⟩ := bind_ok k2
-  obtain ⟨hfees, rfl⟩ := checkedAdd64_ok h3
-  obtain ⟨_, s4, h4, k4⟩ := bind_ok k3
-  obtain ⟨hlt, rfl⟩ := require_ok h4
-  obtain ⟨total, s5, h5, k5⟩ := bind_ok k4
-  obtain ⟨htot, rfl⟩ := checkedAdd64_ok h5
+  obtain ⟨_, s3, h3, k3⟩ := bind_ok k2
+  obtain ⟨hlt, rfl⟩ := require_ok h3
+  obtain ⟨sum, s5, h5, k5⟩ := bind_ok k3
+  obtain ⟨hsum, rfl⟩ := checkedAdd64_ok h5
   obtain ⟨o, s6, h6, k6⟩ := bind_ok k5
   obtain ⟨rfl, _, ho⟩ := mulDiv_ok h6
   obtain ⟨_, s7, h7, k7⟩ := bind_ok k6
@@ -80,67 +80,68 @@ theorem swapIn_ok (resIn resOut effIn effOut netIn lp proto comp : UInt64) (s s'
   simp only [Prod.mk.injEq] at hpure
   obtain ⟨rfl, rfl, rfl, rfl, rfl⟩ := hpure
   simp only [decide_eq_true_eq, Bool.and_eq_true] at hlt hout
-  have hltN := UInt64.lt_iff_toNat_lt.mp hlt
+  obtain ⟨hpt, htn⟩ := hlt
+  have hptN := UInt64.le_iff_toNat_le.mp hpt
+  have htnN := UInt64.lt_iff_toNat_lt.mp htn
   obtain ⟨hpos, hlt2⟩ := hout
   have hposN := UInt64.lt_iff_toNat_lt.mp hpos
   have hlt2N := UInt64.lt_iff_toNat_lt.mp hlt2
-  have hx : (netIn - fees).toNat = netIn.toNat - fees.toNat := UInt64.toNat_sub_of_le _ _ (UInt64.le_of_lt hlt)
-  -- c ≤ lf: the compounding share is at most the LP fee
-  have hcleN : c.toNat ≤ lf.toNat := by
+  have hx : (netIn - tot).toNat = netIn.toNat - tot.toNat := UInt64.toNat_sub_of_le _ _ (UInt64.le_of_lt htn)
+  have hlf : (tot - pf').toNat = tot.toNat - pf'.toNat := UInt64.toNat_sub_of_le _ _ hpt
+  have hcleN : c.toNat ≤ (tot - pf').toNat := by
     rw [hc]
-    show lf.toNat * comp.toNat / 10000 ≤ lf.toNat
-    exact Nat.div_le_of_le_mul (by have := Nat.mul_le_mul_left lf.toNat hcomp; rw [Nat.mul_comm 10000]; exact this)
-  have hxc : (netIn - fees + c).toNat = netIn.toNat - fees.toNat + c.toNat := by
+    exact Nat.div_le_of_le_mul (by have h10 : (10000 : UInt64).toNat = 10000 := rfl; rw [h10, Nat.mul_comm 10000]; exact Nat.mul_le_mul_left _ hcomp)
+  rw [hlf] at hcleN
+  have hxc : (netIn - tot + c).toNat = netIn.toNat - tot.toNat + c.toNat := by
     rw [UInt64.toNat_add, hx]; have := netIn.toNat_lt; apply Nat.mod_eq_of_lt; omega
-  have hlpc : (lf - c).toNat = lf.toNat - c.toNat := UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr hcleN)
+  have hlpc : (tot - pf' - c).toNat = tot.toNat - pf'.toNat - c.toNat := by
+    rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by rw [hlf]; exact hcleN)), hlf]
   have hno : (resOut - o).toNat = resOut.toNat - o.toNat := UInt64.toNat_sub_of_le _ _ (UInt64.le_of_lt hlt2)
   rw [hxc] at hni
-  rw [hx] at htot
+  rw [hx] at hsum
   have hden : Fees.den.toNat = den := rfl
-  rw [hden] at hlf hpf
-  refine ⟨hpf, ?_, ?_, ?_, hposN, hlt2N, ?_, ?_⟩
-  · rw [hlpc, ← hlf]; omega
+  rw [hden] at htot hpf
+  rw [hx, hsum] at ho
+  refine ⟨tot.toNat, htot, htnN, ho, hpf, hptN, ?_, ?_, ?_, hposN, hlt2N, ?_⟩
+  · rw [hlpc]; omega
   · rw [hlpc, hni]; omega
   · rw [hno]; omega
-  · rw [hx, htot] at ho
-    rw [hni, ho]
-    have hk := cp_keeps effIn.toNat effOut.toNat (netIn.toNat - fees.toNat)
-    have hm : (effIn.toNat + (netIn.toNat - fees.toNat)) * (effOut.toNat - (netIn.toNat - fees.toNat) * effOut.toNat /
-        (effIn.toNat + (netIn.toNat - fees.toNat))) ≤ (effIn.toNat + (resIn.toNat + (netIn.toNat - fees.toNat + c.toNat) - resIn.toNat)) *
-        (effOut.toNat - (netIn.toNat - fees.toNat) * effOut.toNat / (effIn.toNat + (netIn.toNat - fees.toNat))) :=
+  · rw [hni, ho]
+    have hk := cp_keeps effIn.toNat effOut.toNat (netIn.toNat - tot.toNat)
+    have hm : (effIn.toNat + (netIn.toNat - tot.toNat)) * (effOut.toNat - (netIn.toNat - tot.toNat) * effOut.toNat /
+        (effIn.toNat + (netIn.toNat - tot.toNat))) ≤ (effIn.toNat + (resIn.toNat + (netIn.toNat - tot.toNat + c.toNat) - resIn.toNat)) *
+        (effOut.toNat - (netIn.toNat - tot.toNat) * effOut.toNat / (effIn.toNat + (netIn.toNat - tot.toNat))) :=
       Nat.mul_le_mul_right _ (by omega)
     omega
-  · rw [hni]; omega
 
-/-- A swap with the fees taken from the output. -/
-theorem swapOut_ok (resIn resOut effIn effOut netIn lp proto comp : UInt64) (s s' : SvmState)
+/-- A swap with the fee taken from the output. -/
+theorem swapOut_ok (resIn resOut effIn effOut netIn fee proto comp : UInt64) (s s' : SvmState)
     (out newIn newOut lpC pf : UInt64) (hcomp : comp.toNat ≤ 10000)
-    (h : swapOut resIn resOut effIn effOut netIn lp proto comp s = .ok (out, newIn, newOut, lpC, pf) s') :
-    ∃ gross : Nat,
-    -- the gross output of the curve, then the fees of it, rounded up
+    (h : swapOut resIn resOut effIn effOut netIn fee proto comp s = .ok (out, newIn, newOut, lpC, pf) s') :
+    ∃ gross T : Nat,
+    -- the curve's output, and the trader pays exactly the pool's fee of it, rounded up
     gross = netIn.toNat * effOut.toNat / (effIn.toNat + netIn.toNat) ∧
-    pf.toNat = (gross * proto.toNat + den - 1) / den ∧
-    lpC.toNat ≤ (gross * lp.toNat + den - 1) / den ∧
+    T = (gross * fee.toNat + den - 1) / den ∧ out.toNat = gross - T ∧ T < gross ∧
+    -- the protocol's share is carved out of it
+    pf.toNat = (gross * proto.toNat + den - 1) / den ∧ pf.toNat ≤ T ∧ lpC.toNat ≤ T - pf.toNat ∧
     -- the books: the input side keeps what arrived; the output side pays `out` and keeps the fees
     newIn.toNat = resIn.toNat + netIn.toNat ∧
     newOut.toNat + out.toNat + lpC.toNat + pf.toNat = resOut.toNat ∧
-    0 < gross ∧ gross < resOut.toNat ∧ out.toNat ≤ gross ∧
+    0 < gross ∧ gross < resOut.toNat ∧
     -- the curve: the product of the effective reserves does not fall
     (effIn.toNat + netIn.toNat) * (effOut.toNat - (resOut.toNat - newOut.toNat)) ≥ effIn.toNat * effOut.toNat := by
   unfold swapOut at h
-  obtain ⟨total, s1, h1, k1⟩ := bind_ok h
-  obtain ⟨htot, rfl⟩ := checkedAdd64_ok h1
+  obtain ⟨sum, s1, h1, k1⟩ := bind_ok h
+  obtain ⟨hsum, rfl⟩ := checkedAdd64_ok h1
   obtain ⟨g, s2, h2, k2⟩ := bind_ok k1
   obtain ⟨rfl, _, hg⟩ := mulDiv_ok h2
   obtain ⟨_, s3, h3, k3⟩ := bind_ok k2
   obtain ⟨hgr, rfl⟩ := require_ok h3
-  obtain ⟨lf, s4, h4, k4⟩ := bind_ok k3
-  obtain ⟨rfl, _, hlf⟩ := mulDivCeil_ok h4
+  obtain ⟨tot, s4, h4, k4⟩ := bind_ok k3
+  obtain ⟨rfl, _, htot⟩ := mulDivCeil_ok h4
   obtain ⟨pf', s5, h5, k5⟩ := bind_ok k4
   obtain ⟨rfl, _, hpf⟩ := mulDivCeil_ok h5
-  obtain ⟨fees, s6, h6, k6⟩ := bind_ok k5
-  obtain ⟨hfees, rfl⟩ := checkedAdd64_ok h6
-  obtain ⟨_, s7, h7, k7⟩ := bind_ok k6
+  obtain ⟨_, s7, h7, k7⟩ := bind_ok k5
   obtain ⟨hlt, rfl⟩ := require_ok h7
   obtain ⟨c, s8, h8, k8⟩ := bind_ok k7
   obtain ⟨rfl, _, hc⟩ := mulDiv_ok h8
@@ -151,25 +152,28 @@ theorem swapOut_ok (resIn resOut effIn effOut netIn lp proto comp : UInt64) (s s
   obtain ⟨rfl, rfl, rfl, rfl, rfl⟩ := hpure
   simp only [decide_eq_true_eq, Bool.and_eq_true] at hgr hlt
   obtain ⟨hgpos, hglt⟩ := hgr
+  obtain ⟨hpt, htg⟩ := hlt
   have hgposN := UInt64.lt_iff_toNat_lt.mp hgpos
   have hgltN := UInt64.lt_iff_toNat_lt.mp hglt
-  have hltN := UInt64.lt_iff_toNat_lt.mp hlt
-  have hcleN : c.toNat ≤ lf.toNat := by
+  have hptN := UInt64.le_iff_toNat_le.mp hpt
+  have htgN := UInt64.lt_iff_toNat_lt.mp htg
+  have hlf : (tot - pf').toNat = tot.toNat - pf'.toNat := UInt64.toNat_sub_of_le _ _ hpt
+  have hcleN : c.toNat ≤ (tot - pf').toNat := by
     rw [hc]
-    show lf.toNat * comp.toNat / 10000 ≤ lf.toNat
-    exact Nat.div_le_of_le_mul (by have := Nat.mul_le_mul_left lf.toNat hcomp; rw [Nat.mul_comm 10000]; exact this)
-  have hgf : (g - fees).toNat = g.toNat - fees.toNat := UInt64.toNat_sub_of_le _ _ (UInt64.le_of_lt hlt)
-  have hlpc : (lf - c).toNat = lf.toNat - c.toNat := UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr hcleN)
+    exact Nat.div_le_of_le_mul (by have h10 : (10000 : UInt64).toNat = 10000 := rfl; rw [h10, Nat.mul_comm 10000]; exact Nat.mul_le_mul_left _ hcomp)
+  rw [hlf] at hcleN
+  have hgf : (g - tot).toNat = g.toNat - tot.toNat := UInt64.toNat_sub_of_le _ _ (UInt64.le_of_lt htg)
+  have hlpc : (tot - pf' - c).toNat = tot.toNat - pf'.toNat - c.toNat := by
+    rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by rw [hlf]; exact hcleN)), hlf]
   have hrg : (resOut - g).toNat = resOut.toNat - g.toNat := UInt64.toNat_sub_of_le _ _ (UInt64.le_of_lt hglt)
   have hno : (resOut - g + c).toNat = resOut.toNat - g.toNat + c.toNat := by
     rw [UInt64.toNat_add, hrg]; have := resOut.toNat_lt; apply Nat.mod_eq_of_lt; omega
   have hden : Fees.den.toNat = den := rfl
-  rw [hden] at hlf hpf
-  rw [htot] at hg
-  refine ⟨g.toNat, hg, hpf, ?_, hni, ?_, hgposN, hgltN, ?_, ?_⟩
-  · rw [hlpc, ← hlf]; omega
+  rw [hden] at htot hpf
+  rw [hsum] at hg
+  refine ⟨g.toNat, tot.toNat, hg, htot, hgf, htgN, hpf, hptN, ?_, hni, ?_, hgposN, hgltN, ?_⟩
+  · rw [hlpc]; omega
   · rw [hno, hgf, hlpc]; omega
-  · rw [hgf]; omega
   · rw [hno]
     have hk := cp_keeps effIn.toNat effOut.toNat netIn.toNat
     rw [← hg] at hk
